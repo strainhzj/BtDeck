@@ -3,7 +3,7 @@
   "current_dev_version": "v1.0.6",
   "release_version": "1.0.7",
   "release_note": "产品版本唯一输入为 release/release-config.json（candidate.product_version，当前 1.0.7，发布流程进行中）：backend/app/version.py、frontend/package.json、feature_list.release_version、deploy/btdeck.iss、deploy/build-linux.sh 必须一致，由 scripts/release/generate_build_info.py --check-versions 与 backend/tests/release/ 强制。历史发布 v1.0.6（2026-09-21）。本文件中的 v1.0.x id 仅作里程碑追踪，不代表对外发布号。",
-  "last_updated": "2026-11-13",
+  "last_updated": "2026-11-26",
   "merge_note": "由 backend/feature_list.json 与 frontend/feature_list.json 合并而来（2026-06-18）。task 的 scope 由 file 字段前缀隐含：app/=backend, src/=frontend, 无单一文件或跨端=fullstack。",
   "verification": {
     "date": "2026-08-16",
@@ -50,6 +50,63 @@
     "notes": "Android 两个 APK 均为 debug 签名，minSdk 24、targetSdk 35；LAN 版仅用于明确授权的局域网明文测试，应用层私有主机与风险确认策略仍生效。"
   },
   "features": [
+    {
+      "id": "pg-sync-row-contract-fix-2026-11-26",
+      "name": "PG 同步契约错修复（Fix-A~C）+ 高级搜索弹窗限高",
+      "description": "切 PG 后新增种子 size=0 + info sync 整批 DataError 断供 4 天的修复。根因：asyncpg 严格类型检查暴露存量「值类型 vs 列类型」契约错（2026-03/07 引入）：qB 行 bool 写 super_seeding(VARCHAR) ×3、TR 行 int 写 torrent_id(VARCHAR) ×2、tracker.py 3 个 DB 比较点。Fix-A 字段归一（_qb_super_seeding_text helper + str(torrent_info.id)）；Fix-B 批写行级隔离降级（DataError 类名判定→逐行写入，坏行隔离计数+WARNING，好行照常提交，锁冲突重试不变）；Fix-C 真 PG16 契约测试 7 例（行形态 committed/size=0 回填/隔离实证/负例钉死 DataError+UndefinedFunctionError 双签名/tracker 比较点）+ helper 单测 7 例；前端高级搜索两弹窗 body 限高（calc(88vh - 120px) 内部滚动，scoped ::v-deep 与非 scoped 双形态）。",
+      "status": "done",
+      "branch": "dev",
+      "plan_file": null,
+      "tasks": [
+        {
+          "id": "pg-sync-row-contract-fix-2026-11-26.1",
+          "name": "Fix-A 字段归一（backend）",
+          "description": "torrents_async.py 新增 _qb_super_seeding_text（bool→\"0\"/\"1\"，口径对齐 torrent_crud_service 与 advanced_search 白名单）替换 3 处 qB 调用点；TR 2 处 torrent_id 改 str()；tracker.py 两函数 3 个 DB 比较点改 str（TR RPC 参数保持原生 int 不动）。",
+          "status": "done",
+          "scope": "backend",
+          "files": [
+            "backend/app/api/endpoints/torrents_async.py",
+            "backend/app/api/endpoints/tracker.py"
+          ],
+          "evidence": "定位词 grep 精确命中（super_seeding ×3 / torrent_id ×2 / tracker.py torrent_info.id ×4 中 3 处 DB 比较点）；AST+改动面 mypy/black/flake8 全净。"
+        },
+        {
+          "id": "pg-sync-row-contract-fix-2026-11-26.2",
+          "name": "Fix-B 批写行级隔离降级（backend sync_db_write.py）",
+          "description": "_is_param_encode_error 沿异常链类名检查 DataError（不依赖 asyncpg 导入，SQLite 方言零命中）；_commit_batch_with_retry 捕获后回滚降级 _commit_rows_individually 逐行独立 commit，坏行隔离 WriteStats.quarantined（默认 0 兼容）+WARNING 含 hash 摘要不透传敏感值，好行照常提交；SQLite 锁冲突仍走既有重试路径。",
+          "status": "done",
+          "scope": "backend",
+          "files": [
+            "backend/app/services/sync_db_write.py"
+          ],
+          "evidence": "判定函数 5 场景冒烟全过（包装/裸/普通异常/__cause__链/循环引用防环）；真 PG 隔离实证：3 好+2 坏 batch_size=2 → committed=2 quarantined=2，坏行不入库。"
+        },
+        {
+          "id": "pg-sync-row-contract-fix-2026-11-26.3",
+          "name": "Fix-C 真 PG 契约测试 + helper 单测（backend）",
+          "description": "新增 tests/pg_integration/test_pg_sync_row_contract.py 7 例（修复后行形态全批 committed/size=0 占位回填链路/Fix-B 隔离实证/负例钉死 DataError+UndefinedFunctionError 双签名/tracker 两函数 DB 比较点 str 命中与 int 必现确定性错误）+ tests/api/test_qb_super_seeding_text.py 7 例。",
+          "status": "done",
+          "scope": "backend",
+          "files": [
+            "backend/tests/pg_integration/test_pg_sync_row_contract.py",
+            "backend/tests/api/test_qb_super_seeding_text.py"
+          ],
+          "evidence": "本地真 PG16（pgserver pgdata@55433 专用空库）7/7 过；实施中新发现：ORM int 比较错误签名是 UndefinedFunctionError(varchar=integer) 而非 DataError（写路径 bulk 参数化才是 DataError，生产 510 次全来自 sync 写路径）——两签名均钉入测试。相关面 147 例全过；全量 pytest 5902 passed/73 skipped（362s 单进程）。"
+        },
+        {
+          "id": "pg-sync-row-contract-fix-2026-11-26.4",
+          "name": "高级搜索弹窗限高（frontend CSS-only）",
+          "description": "index.vue scoped .advanced-search-dialog ::v-deep .el-dialog__body（无 append-to-body）；TraditionalView.vue el-dialog 加 class + 非 scoped style 块（append-to-body 脱组件树，参照 TransferDialog 模式）；均 max-height calc(88vh - 120px) + overflow-y:auto。",
+          "status": "done",
+          "scope": "frontend",
+          "files": [
+            "frontend/src/views/torrents/index.vue",
+            "frontend/src/views/torrents/TraditionalView.vue"
+          ],
+          "evidence": "typecheck 净；两文件 lint 违规集零变化（31=31 JSON 精确对比，差异仅加 class 行的行号 +1）；全量 Jest 155 套 2159 例全绿；AdvancedSearchWorkspace/Builder 相关 40 例过。"
+        }
+      ]
+    },
     {
       "id": "database-migration-ui-2026-10-28",
       "title": "SQLite ↔ PostgreSQL 页面双向迁移（A 指引+B 一键切换）",

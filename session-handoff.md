@@ -1,3 +1,13 @@
+## 2026-11-26 交接（实施完成）：PG 同步契约错修复（Fix-A~C）+ 高级搜索弹窗限高——本地全绿，待用户指令提交/部署
+
+- **状态**：交接方案已全部实施完成（Fix-A 字段归一 + Fix-B 行级隔离降级 + Fix-C 14 个新测试 + 前端两弹窗限高 CSS），本地门禁全绿（详见 progress.md 2026-11-26 续条目：全量 pytest 5902 绿/ Jest 155 套 2159 绿/ 真PG 契约 7/7/ lint 零变化/ mypy+black+flake8 净）。**Git 未提交**，提交/推送待用户指令（提交时按模块分批：fix(backend) torrents_async+tracker+sync_db_write+tests / fix(frontend) 两 vue）。
+- **下一步**：①用户指令后提交推送；②生产部署走 Hermes 异步链路（/root/BtDeck fetch origin/dev → build-and-export-images.sh → unraid wget -O 显式覆盖 + .btdeck-remote-deploy.sh，部署前锚点 backup-pre-<sha>，凭据通道 /root/btdeck-stash-files/.btdeck-deploy-credentials）；③验收六项：容器日志无 DataError / 生产 MCP `torrent_advanced_search` conditions `{"size_max": "0 KB"}` 返回 0 条（3 条 size=0 ≤一个同步周期回填；conditions 顶层键白名单不含 sort_by/sort_order）/ TR 新种子可入库 / 进度状态恢复更新 / backend 容器 healthy、control-ready 不再 503 / 前端弹窗限高生效。Fix-D 与 unraid DB_TYPE=sqlite env 清理仍默认不做待用户点名。
+- **实施要点（复用）**：ORM int 比较在 PG 的错误签名是 UndefinedFunctionError（varchar = integer）而非 DataError，写路径 bulk 参数化才是 DataError（生产 510 次全来自 sync 写路径）——Fix-B 判定只需覆盖 DataError；pgserver 探针 PG（55433 trust）跑 pg_integration 需专用空库（postgres 库已被探针污染 42 表无 alembic_version 会撞基线守卫）且 test_bad_credentials_rejected / test_like_matrix[en-US-x-icu] 两例环境性必失败（trust 认证 / 无 ICU collation，CI 绿）。
+
+## 2026-11-26 交接（历史）：方案确认记录
+
+- **诊断与验证已全部完成**（生产 MCP 取证 + Hermes 只读取证 + 本地真 PG16 探针复现 + 独立子代理对抗复核），完整根因/位点/方案/坑见记忆 btdeck-pg-size0-sync-batch-failure。核心：asyncpg 严格类型暴露存量债——torrents_async.py 5 处（qB super_seeding bool ×3 / TR torrent_id int ×2）+ tracker.py 2 函数 3 个 DB 比较点；Fix-A 字段归一 + Fix-B 行级隔离降级 + Fix-C pg_integration 契约测试 + 前端两弹窗 body 限高。Fix-D（任务失败通知）与 env 清理默认不做待用户点名。enabled/size/psycopg2 路径已实证无需修改勿误修。
+
 ## 2026-11-07（续三）交接：生产 23ecd1c 上线（LIKE 收口+alembic 守卫；用户批准 sqlite 中间态）
 
 - **生产状态**：23ecd1c 上线（锚点 backup-pre-23ecd1c=a67565b），backend 以 DB_TYPE=sqlite 运行老 app.db 全量真实数据（用户有意批准的中间态）；postgres 容器拉起但不被消费。⚠ 登录用 sqlite 里的历史密码（PG 模式改的密码留在 PG 库）；回 PG 走应用内迁移（管线枚举分支已收口）。

@@ -1,3 +1,14 @@
+## 2026-11-26（续）：PG 同步契约错修复（Fix-A~C）+ 高级搜索弹窗限高实施完成（本地全绿，未提交）
+
+- **实施**（方案已获用户确认，直接开工）：
+  - **Fix-A 字段归一**：torrents_async.py 新增模块级 helper `_qb_super_seeding_text`（bool→"0"/"1" 文本，口径对齐 torrent_crud_service/advanced_search 白名单），3 处 qB 调用点替换；TR 2 处 `"torrent_id": torrent_info.id` → `str(torrent_info.id)`；tracker.py 两函数 3 个 DB 比较点改 str（L809 ORM / L975 text() 参数 / L983 ORM），TR RPC 参数（change_torrent/get_torrent 需原生 int）未动。
+  - **Fix-B 批写行级隔离降级**（sync_db_write.py）：`_is_param_encode_error` 沿异常链（orig/__cause__）类名检查 DataError（不 import asyncpg，SQLite 方言永不命中、异常路径零开销）；`_commit_batch_with_retry` 捕获后回滚降级 `_commit_rows_individually` 逐行独立 commit——坏行隔离计数 `WriteStats.quarantined`（默认 0 兼容既有调用方）+WARNING（含 hash 摘要前 16 字符，不透传敏感值），好行照常提交；锁冲突仍走既有重试路径不变；done 日志加 quarantined 字段。
+  - **Fix-C 测试**：新增 `tests/pg_integration/test_pg_sync_row_contract.py` 7 例（真 PG16）——修复后行形态全批 committed / size=0 占位回填链路（has_torrent_info_changes 判变→bulk update）/ Fix-B 隔离实证（3 好+2 坏 batch_size=2 → committed=2 quarantined=2，坏行不入库）/ 负例钉死（bool/int 原形态绕过 Fix-B 直写必现 DataError；ORM int 比较实抓为 UndefinedFunctionError `varchar = integer`——与写路径 DataError 签名不同，两签名均钉死）+ tracker 两函数 DB 比较点 str 同形命中/int 必现确定性错误；新增 `tests/api/test_qb_super_seeding_text.py` 7 例（两态/字典形态/缺省/None/str 类型钉死）。
+  - **前端弹窗限高**（CSS-only）：index.vue scoped `.advanced-search-dialog ::v-deep .el-dialog__body`（无 append-to-body scoped 可达）；TraditionalView.vue el-dialog 加 class + 非 scoped 块（append-to-body 脱组件树，参照 TransferDialog 模式）；均 `max-height: calc(88vh - 120px) + overflow-y:auto`（builder 已有 overflow:auto 即成内部滚动）。
+- **验证**：改动面 5 文件 black/flake8/mypy 全净；新测试 14 例全过；相关面 147 例全过（sync_contention/sync_governance/db_governance/tracker×6/budget×3 等）；本地真 PG16 自验（pgserver 0a70b28 探针环境复用，专用空库）新增契约测试 7/7 过；全量 pytest **5902 passed/73 skipped**（362s 单进程，pg_integration 无 admin DSN 自动 skip 属预期）；前端 typecheck 净、改动两文件 lint 违规集零变化（31=31 精确 JSON 对比，差异仅 TraditionalView 加 class 一行的行号 +1）、全量 Jest **155 套 2159 例全绿**；./init.sh --ci 过。
+- **环境性边界（非回归）**：pg_integration 全目录回归中 2 例本地必失败——test_bad_credentials_rejected（探针 PG trust 认证坏凭据也连得上）与 test_like_matrix[en-US-x-icu]（pgserver wheel 无 ICU collation），均不触及本批改动路径，CI（scram+ICU postgres:16）绿。
+- **未做**：Git 提交/推送待用户指令；生产部署与验收（无 DataError/size_max:0 KB 零命中/TR 新种子入库/进度恢复/control-ready 不再 503/弹窗限高生效）待本地全绿后用户指令；Fix-D（任务失败通知）与 unraid 容器 DB_TYPE=sqlite 陈旧 env 清理默认不做。
+
 ## 2026-11-17：复核修复批 W3（R4 深水区 d58cc88）+ W4（真 PG 验收收口，本批提交）
 
 - **W3（d58cc88，已提交）**：早期启动决议 startup/resolution.py（激活 redo 提前到 app.main 导入前，子进程不加载引擎模块，无漂移/无托管退出；lifecycle `_startup_activation_redo` 改兑底位委托同一实现）+ 历史记录一次性对账 legacy_audit.py（只读 CLI，五类旗标）+ W1 回归修复 2 项（正向 verify 丢 __sql_null__ 旗标——tests/core native_json 抓出；manager.py BTD305 白名单登记）；全量 5893 绿。

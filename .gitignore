@@ -129,3 +129,6 @@ deploy/iscc
 # 凭据文件（永不入库）：签名 PFX 密码本地暂存
 pat_pwd.txt
 *.pfx
+
+# pi 项目本地配置（sandbox/mcp 含密钥，永不入库）
+.pi/
