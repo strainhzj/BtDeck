@@ -847,6 +847,7 @@
       :close-on-click-modal="false"
       :close-on-press-escape="false"
       append-to-body
+      class="advanced-search-dialog"
     >
       <template slot="title">
         <span class="dialog-title-with-icon">
@@ -2845,5 +2846,16 @@ export default class extends mixins(
       cursor: pointer;
     }
   }
+}
+</style>
+
+<style lang="scss">
+/* 高级搜索弹窗限高（非 scoped：本弹窗 append-to-body 脱离组件树，scoped
+   data-v 无法命中，参照 TransferDialog 非 scoped 块模式；类名组件专属，
+   不影响其它弹窗）。workspace builder 已有 overflow:auto，此处给 body
+   高度约束形成内部滚动，防止条件组增多后内容无限撑高。 */
+.advanced-search-dialog .el-dialog__body {
+  max-height: calc(88vh - 120px);
+  overflow-y: auto;
 }
 </style>

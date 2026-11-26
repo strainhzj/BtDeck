@@ -2288,6 +2288,16 @@ export default class extends mixins(
   line-height: 1.2;
 }
 
+/* 高级搜索弹窗限高：workspace builder 已有 overflow:auto，此处给 body 高度
+   约束形成内部滚动，防止条件组增多后内容无限撑高。弹窗无 append-to-body，
+   scoped ::v-deep 可达。 */
+.advanced-search-dialog {
+  ::v-deep .el-dialog__body {
+    max-height: calc(88vh - 120px);
+    overflow-y: auto;
+  }
+}
+
 // ========================================
 // 搜索框样式：与相邻 AdvancedMultiSelect 折叠态 trigger 对齐
 // （height:32px / padding:0 10px / font-size:12px / token border + radius / primary focus）
