@@ -249,21 +249,25 @@ def _quarantined_row_digest(row: Dict[str, Any]) -> str:
 
 
 def _root_cause_type_name(exc: BaseException) -> str:
-    """沿异常链（orig / __cause__）取末环节点类名作为根因类名。
+    """沿异常链取驱动层根因类名（链上最后一个非内置模块的节点）。
 
-    SQLAlchemy 包装异常（StatementError/DBAPIError）的外层类名会掩盖
-    根因（如 asyncpg DataError），仅记外层名会让隔离告警失去定位价值
-    （2026-11-26 TR completed_date aware 排查即受此拖累）。无链时返回
-    自身类名。
+    SQLAlchemy 包装异常链通常为 [StatementError/DBAPIError → asyncpg
+    DataError → 内部 TypeError]（asyncpg 把内部实现异常包为 DataError 并
+    以 __cause__ 链接）：业务定位需要驱动层类名（DataError），外层包装名
+    （DBAPIError，e45b2d8 前的行为）与链尾实现名（TypeError，取链尾的行为
+    均会误导。取链上最后一个 ``__module__`` 非 builtins 的节点：驱动/
+    库层异常优先；整链均为内置异常时返回首层类名。无链时返回自身类名。
     """
     seen: set = set()
     candidate: Any = exc
-    name = type(exc).__name__
+    first_name = type(exc).__name__
+    root_name: Optional[str] = None
     while candidate is not None and id(candidate) not in seen:
         seen.add(id(candidate))
-        name = type(candidate).__name__
+        if not type(candidate).__module__.startswith("builtins"):
+            root_name = type(candidate).__name__
         candidate = getattr(candidate, "orig", None) or getattr(candidate, "__cause__", None)
-    return name
+    return root_name or first_name
 
 
 async def _commit_rows_individually(

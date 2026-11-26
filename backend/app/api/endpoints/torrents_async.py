@@ -140,8 +140,10 @@ def _tr_datetime_naive_local(value: Any) -> Optional[datetime]:
     ISO 串化虽不报错但 aware UTC 值字面入库偏 8h（W2 决策 8 同源问题）。
     统一转本地墙钟 naive，与 _parse_qb_epoch 产物口径一致；naive 输入
     astimezone() 视为本地时间，幂等。
+    非 datetime 输入（库升级行为漂移防御）返回 None：宁可列 NULL 也不让
+    单行构造崩掉/再爆类型契约错（由 PG 契约测试与行为审计钉死口径）。
     """
-    if value is None:
+    if not isinstance(value, datetime):
         return None
     return value.astimezone().replace(tzinfo=None)
 

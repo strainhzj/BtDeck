@@ -44,3 +44,10 @@ class TestTrDatetimeNaiveLocal:
         tz = timezone(timedelta(hours=-5))
         aware = datetime(2026, 11, 20, 23, 30, 0, tzinfo=tz)
         assert _tr_datetime_naive_local(aware).tzinfo is None
+
+    def test_non_datetime_input_returns_none(self):
+        """库升级行为漂移防御：非 datetime 输入（int epoch/str 等）返回 None，
+        宁可列 NULL 也不让单行构造崩掉/再爆类型契约错。"""
+        assert _tr_datetime_naive_local(1770000000) is None
+        assert _tr_datetime_naive_local("2026-11-20") is None
+        assert _tr_datetime_naive_local(0) is None

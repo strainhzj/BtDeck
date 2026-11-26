@@ -23,6 +23,7 @@ SQLite 全量回归由既有 regression.yml backend job 覆盖。
 
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from datetime import datetime
@@ -344,7 +345,7 @@ class TestAwareDatetimeContract:
     None 绕过）。修复形态：_tr_datetime_naive_local 归一 naive 本地。
     """
 
-    async def test_aware_completed_date_quarantined_naive_commits(self, fresh_pg_db: str) -> None:
+    async def test_aware_completed_date_quarantined_naive_commits(self, fresh_pg_db: str, caplog) -> None:
         from datetime import datetime, timedelta, timezone
 
         from sqlalchemy import select
@@ -365,15 +366,21 @@ class TestAwareDatetimeContract:
 
             async with maker() as session:
                 # 负例：aware 形态（修复前代码产物）必被隔离，好行不受影响
-                stats = await bulk_upsert_with_retry(
-                    session,
-                    [row("aware-bad", aware_done), row("none-ok", None)],
-                    [],
-                    model=TorrentInfo,
-                    label="pg-aware-contract",
-                )
+                with caplog.at_level(logging.WARNING, logger="app.services.sync_db_write"):
+                    stats = await bulk_upsert_with_retry(
+                        session,
+                        [row("aware-bad", aware_done), row("none-ok", None)],
+                        [],
+                        model=TorrentInfo,
+                        label="pg-aware-contract",
+                    )
                 assert stats.quarantined == 1
                 assert stats.committed == 1
+
+                # 隔离日志根因类名生效（e45b2d8 前记外层包装名 DBAPIError 掩盖 asyncpg DataError）
+                quarantine_records = [r for r in caplog.records if "row_quarantined" in r.getMessage()]
+                assert quarantine_records, "缺 row_quarantined WARNING"
+                assert "DataError" in quarantine_records[0].getMessage()
 
                 # 正例：修复后代码形态（helper 归一 naive）正常提交且回读值正确
                 fixed = row("aware-fixed", _tr_datetime_naive_local(aware_done))
