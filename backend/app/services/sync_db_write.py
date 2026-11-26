@@ -248,6 +248,24 @@ def _quarantined_row_digest(row: Dict[str, Any]) -> str:
     return "row=<no-identifier>"
 
 
+def _root_cause_type_name(exc: BaseException) -> str:
+    """沿异常链（orig / __cause__）取末环节点类名作为根因类名。
+
+    SQLAlchemy 包装异常（StatementError/DBAPIError）的外层类名会掩盖
+    根因（如 asyncpg DataError），仅记外层名会让隔离告警失去定位价值
+    （2026-11-26 TR completed_date aware 排查即受此拖累）。无链时返回
+    自身类名。
+    """
+    seen: set = set()
+    candidate: Any = exc
+    name = type(exc).__name__
+    while candidate is not None and id(candidate) not in seen:
+        seen.add(id(candidate))
+        name = type(candidate).__name__
+        candidate = getattr(candidate, "orig", None) or getattr(candidate, "__cause__", None)
+    return name
+
+
 async def _commit_rows_individually(
     db: AsyncSession,
     to_insert: List[Dict[str, Any]],
@@ -291,7 +309,7 @@ async def _commit_rows_individually(
                 batch_index,
                 kind,
                 _quarantined_row_digest(row),
-                type(row_exc).__name__,
+                _root_cause_type_name(row_exc),
             )
     return committed
 
@@ -455,7 +473,7 @@ async def _commit_batch_with_retry(
                     label,
                     batch_index,
                     len(to_insert) + len(to_update),
-                    type(e).__name__,
+                    _root_cause_type_name(e),
                 )
                 return await _commit_rows_individually(
                     db,

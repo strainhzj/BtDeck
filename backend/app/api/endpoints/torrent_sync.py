@@ -19,6 +19,7 @@ from app.downloader.models import BtDownloaders
 from app.torrents.models import TorrentInfo as torrentInfoModel, TorrentInfo
 from app.torrents.models import TrackerInfo as trackerInfoModel, make_tracker_id
 from app.core.torrent_status_mapper import TorrentStatusMapper
+from app.api.endpoints.torrents_async import _tr_datetime_naive_local
 from app.core.tracker_mapper import (
     extract_tracker_host,
     resolve_transmission_tracker_status_code,
@@ -567,7 +568,7 @@ def tr_add_torrents(db, downloaders, app=None):
             id_=torrent_info_id,
             downloader_id=bt_downloader.downloader_id,
             downloader_name=bt_downloader.nickname,
-            torrent_id=torrent_info.id,
+            torrent_id=str(torrent_info.id),
             hash=str(torrent_info.hashString or "").strip().lower(),
             name=torrent_info.name,
             status=TorrentStatusMapper.resolve_transmission_status(torrent_info.status, torrent_info.error),
@@ -578,8 +579,8 @@ def tr_add_torrents(db, downloaders, app=None):
             # 历史缺失该必填构造参数，遗留同步路径插入新种子时 TypeError（W4 C06 实证）
             progress=round(float(getattr(torrent_info, "percent_done", 0.0) or 0.0) * 100.0, 2),
             torrent_file=torrent_info.torrent_file,
-            added_date=torrent_info.added_date,
-            completed_date=torrent_info.done_date if torrent_info.done_date else None,
+            added_date=_tr_datetime_naive_local(torrent_info.added_date),
+            completed_date=_tr_datetime_naive_local(torrent_info.done_date),
             ratio=ratio_fields.get("ratio"),
             ratio_limit=ratio_fields.get("ratio_limit"),
             tags=(",".join(torrent_info.labels) if hasattr(torrent_info, "labels") and torrent_info.labels else ""),

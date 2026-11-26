@@ -126,6 +126,26 @@ def _parse_qb_epoch(value: Any) -> Optional[datetime]:
     return datetime.fromtimestamp(ts) if ts is not None else None
 
 
+def _tr_datetime_naive_local(value: Any) -> Optional[datetime]:
+    """transmission_rpc datetime 属性归一 naive 本地（DateTime 列契约）。
+
+    transmission_rpc 7.x 的 ``added_date``/``done_date`` 属性返回 **aware**
+    datetime（fromtimestamp(epoch, tz) / astimezone()），而 torrent_info 的
+    added_date/completed_date 列为 ``DateTime``（timestamp without time
+    zone）。asyncpg 严格类型检查下 aware 写 naive 列整行 DataError
+    （can't subtract offset-naive and offset-aware datetimes）：2026-11-26
+    TR 系写路径 ~98% 行被隔离的根因——已完成种子 doneDate 非 0 全中招，
+    未完成行 None 恰好绕过；断供期同形错被 torrent_id int（$4）掩盖
+    （executemany 首坏参数 abort），修复后暴露为 $14。psycopg2 路径
+    ISO 串化虽不报错但 aware UTC 值字面入库偏 8h（W2 决策 8 同源问题）。
+    统一转本地墙钟 naive，与 _parse_qb_epoch 产物口径一致；naive 输入
+    astimezone() 视为本地时间，幂等。
+    """
+    if value is None:
+        return None
+    return value.astimezone().replace(tzinfo=None)
+
+
 def _safe_parse_timestamp(value: Any) -> Optional[int]:
     """
     安全地解析时间戳值，返回有效的 int 时间戳或 None。
@@ -1530,7 +1550,7 @@ async def tr_add_torrents_async(db: AsyncSession, downloaders: List[Any], *, cli
             # 返回 aware UTC（库内 fromtimestamp(epoch, timezone.utc)），
             # 直接落库会偏 8h（done_date 库内 astimezone() 本地转换无此问题）。
             "added_date": _parse_qb_epoch(torrent_info.fields.get("addedDate")),
-            "completed_date": torrent_info.done_date if torrent_info.done_date else None,
+            "completed_date": _tr_datetime_naive_local(torrent_info.done_date),
             "tags": ",".join(torrent_info.labels) if hasattr(torrent_info, "labels") and torrent_info.labels else "",
             "category": "",
             "super_seeding": "",
@@ -4091,7 +4111,7 @@ async def tr_add_torrents_info_only_async(
                 # TR added_date 时区写路径修复（统计报表 W2 决策 8）：同全量路径，
                 # epoch 直转 naive 本地（fields["addedDate"] 为 TR_DETAIL_FIELDS 已请求字段）
                 "added_date": _parse_qb_epoch(torrent_info.fields.get("addedDate")),
-                "completed_date": torrent_info.done_date if torrent_info.done_date else None,
+                "completed_date": _tr_datetime_naive_local(torrent_info.done_date),
                 "tags": (
                     ",".join(torrent_info.labels) if hasattr(torrent_info, "labels") and torrent_info.labels else ""
                 ),

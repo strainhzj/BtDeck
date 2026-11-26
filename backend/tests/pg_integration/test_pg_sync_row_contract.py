@@ -333,6 +333,85 @@ class TestRawContractViolationsRaiseDataError:
         await _run_pg_contract_case(case)
 
 
+class TestAwareDatetimeContract:
+    """契约 5：aware datetime 写 timestamp-without-tz 列（TR done_date 形态）。
+
+    transmission_rpc 7.x done_date 返回 aware 本地 datetime，asyncpg 下写
+    DateTime 列必现 DataError（can't subtract offset-naive and offset-aware
+    datetimes，$14/completed_date）；断供期同形错被 torrent_id int（$4）
+    掩盖（executemany 首坏参数 abort），2026-11-26 修复 torrent_id 后暴露
+    为 TR 系 ~98% 行隔离的根因（已完成种子 doneDate 非 0 全中招，未完成行
+    None 绕过）。修复形态：_tr_datetime_naive_local 归一 naive 本地。
+    """
+
+    async def test_aware_completed_date_quarantined_naive_commits(self, fresh_pg_db: str) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from sqlalchemy import select
+
+        from app.api.endpoints.torrents_async import _tr_datetime_naive_local
+        from app.services.sync_db_write import bulk_upsert_with_retry
+        from app.torrents.models import TorrentInfo
+
+        async def case(maker: Any) -> None:
+            dl_id = f"pg_dl_{uuid.uuid4().hex[:8]}"
+            aware_done = datetime(2026, 11, 20, 12, 0, 0, tzinfo=timezone(timedelta(hours=8)))
+
+            def row(tag: str, completed: Any) -> Dict[str, Any]:
+                base = _qb_row(dl_id, uuid.uuid4().hex, super_seeding="0")
+                base["info_id"] = f"info-{tag}"
+                base["completed_date"] = completed
+                return base
+
+            async with maker() as session:
+                # 负例：aware 形态（修复前代码产物）必被隔离，好行不受影响
+                stats = await bulk_upsert_with_retry(
+                    session,
+                    [row("aware-bad", aware_done), row("none-ok", None)],
+                    [],
+                    model=TorrentInfo,
+                    label="pg-aware-contract",
+                )
+                assert stats.quarantined == 1
+                assert stats.committed == 1
+
+                # 正例：修复后代码形态（helper 归一 naive）正常提交且回读值正确
+                fixed = row("aware-fixed", _tr_datetime_naive_local(aware_done))
+                assert fixed["completed_date"].tzinfo is None
+                stats = await bulk_upsert_with_retry(
+                    session, [fixed], [], model=TorrentInfo, label="pg-aware-contract-fixed"
+                )
+                assert stats.committed == 1
+                assert stats.quarantined == 0
+
+                got = (
+                    await session.execute(
+                        select(TorrentInfo.completed_date).where(TorrentInfo.info_id == "info-aware-fixed")
+                    )
+                ).scalar_one()
+                assert got == aware_done.astimezone().replace(tzinfo=None)
+
+        await _run_pg_contract_case(case)
+
+    async def test_raw_aware_completed_date_raises_dataerror(self, fresh_pg_db: str) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from app.torrents.models import TorrentInfo
+
+        async def case(maker: Any) -> None:
+            dl_id = f"pg_dl_{uuid.uuid4().hex[:8]}"
+            aware_done = datetime(2026, 11, 20, 12, 0, 0, tzinfo=timezone(timedelta(hours=8)))
+            bad = _qb_row(dl_id, uuid.uuid4().hex, super_seeding="0")
+            bad["completed_date"] = aware_done
+            async with maker() as session:
+                with pytest.raises(Exception) as exc_info:
+                    await session.run_sync(lambda s: s.bulk_insert_mappings(TorrentInfo, [bad]))
+                _assert_dataerror_in_chain(exc_info.value)
+                await session.rollback()
+
+        await _run_pg_contract_case(case)
+
+
 class TestTrackerDbComparisonPoints:
     """契约 4：tracker.py 两函数 DB 比较点（str 形态命中 / int 形态必现 DataError）。
 
