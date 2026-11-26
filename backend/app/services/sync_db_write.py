@@ -46,6 +46,8 @@ class WriteStats:
     - committed: 成功提交的批内总行数（应等于 changed）。
     - batches: 实际执行的 commit 批次数（不含空批）。
     - retries: 锁冲突重试总次数（只重试当前失败批，已提交批不受影响）。
+    - quarantined: 参数编码类确定性错误被隔离的坏行数（不写入，
+      好行照常提交；committed + quarantined = scanned）。
     - elapsed_ms: 整个写入耗时（毫秒）。
     """
 
@@ -54,6 +56,7 @@ class WriteStats:
     committed: int = 0
     batches: int = 0
     retries: int = 0
+    quarantined: int = 0
     elapsed_ms: float = 0.0
 
 
@@ -213,6 +216,86 @@ def _is_sqlite_lock_conflict(exc: BaseException) -> bool:
     return isinstance(candidate, sqlite3.OperationalError)
 
 
+# 参数编码类确定性错误的异常类名白名单（Fix-B 行级隔离降级）。
+# asyncpg 对「值类型 vs 列类型」契约错抛 exceptions.DataError；SQLAlchemy
+# 包装为 StatementError 后原始异常在 .orig 上。按类名检查而非 isinstance：
+# 不依赖 asyncpg 导入（SQLite 方言永不产生该类名，零误判），避免硬绑定驱动。
+_PARAM_ENCODE_ERROR_CLASS_NAMES = frozenset({"DataError"})
+
+
+def _is_param_encode_error(exc: BaseException) -> bool:
+    """判定参数编码类确定性错误（asyncpg DataError 及同类）。
+
+    沿 ``orig`` / ``__cause__`` 异常链检查类名（带环保护）；任一环节命中
+    白名单即判定成立。只在异常路径调用，正常写入零开销。
+    """
+    chain: list = []
+    seen: set = set()
+    candidate: Any = exc
+    while candidate is not None and id(candidate) not in seen:
+        seen.add(id(candidate))
+        chain.append(candidate)
+        candidate = getattr(candidate, "orig", None) or getattr(candidate, "__cause__", None)
+    return any(type(item).__name__ in _PARAM_ENCODE_ERROR_CLASS_NAMES for item in chain)
+
+
+def _quarantined_row_digest(row: Dict[str, Any]) -> str:
+    """坏行 WARNING 日志摘要：只取标识符前 16 字符，不透传敏感业务值。"""
+    for key in ("hash", "torrent_id", "tracker_id"):
+        value = row.get(key)
+        if value:
+            return f"{key}={str(value)[:16]}"
+    return "row=<no-identifier>"
+
+
+async def _commit_rows_individually(
+    db: AsyncSession,
+    to_insert: List[Dict[str, Any]],
+    to_update: List[Dict[str, Any]],
+    *,
+    model: Any,
+    label: str,
+    batch_index: int,
+    stats: WriteStats,
+) -> int:
+    """参数编码类确定性错误的降级路径：逐行写入，坏行隔离。
+
+    前置条件：调用方已回滚失败批事务。每行独立 commit 边界（复用
+    _execute_batch_once）；命中编码类错误的坏行回滚后计入
+    stats.quarantined 并 WARNING（含 hash 摘要，不透传敏感值），
+    好行照常提交，避免单行契约错导致整批同步数据断供。
+    逐行阶段遇锁冲突或非编码类错误时原样上抛，交由既有语义处理。
+
+    Returns:
+        成功提交的行数（隔离行不计入）。
+    """
+    committed = 0
+    indexed_rows: List[Tuple[str, Dict[str, Any]]] = [("insert", row) for row in to_insert] + [
+        ("update", row) for row in to_update
+    ]
+    for kind, row in indexed_rows:
+        try:
+            if kind == "insert":
+                committed += await _execute_batch_once(db, [row], [], model=model)
+            else:
+                committed += await _execute_batch_once(db, [], [row], model=model)
+        except Exception as row_exc:
+            if _is_sqlite_lock_conflict(row_exc) or not _is_param_encode_error(row_exc):
+                # 锁冲突/其它错误不在隔离范围：原样上抛（该行事务待外层回滚）
+                raise
+            await _safe_rollback(db, label, batch_index)
+            stats.quarantined += 1
+            logger.warning(
+                "sync_db_write row_quarantined label=%s batch_index=%d kind=%s " "row_digest=%s error_type=%s",
+                label,
+                batch_index,
+                kind,
+                _quarantined_row_digest(row),
+                type(row_exc).__name__,
+            )
+    return committed
+
+
 def _compute_backoff_delay(
     retry_index: int,
     base_delay: float,
@@ -362,6 +445,27 @@ async def _commit_batch_with_retry(
                 )
             return rows
         except Exception as e:
+            if _is_param_encode_error(e):
+                # 参数编码类确定性错误（如 asyncpg DataError：值类型 vs 列类型
+                # 契约错）：回滚本批后降级逐行写入，坏行隔离、好行照常提交。
+                # 该类错误重试必然复现（确定性），隔离是唯一止损手段。
+                await _safe_rollback(db, label, batch_index)
+                logger.warning(
+                    "sync_db_write batch_degrade label=%s batch_index=%d " "batch_rows=%d error_type=%s",
+                    label,
+                    batch_index,
+                    len(to_insert) + len(to_update),
+                    type(e).__name__,
+                )
+                return await _commit_rows_individually(
+                    db,
+                    to_insert,
+                    to_update,
+                    model=model,
+                    label=label,
+                    batch_index=batch_index,
+                    stats=stats,
+                )
             if not _is_sqlite_lock_conflict(e):
                 # 非锁异常：立即失败且不重试，原异常上抛
                 raise
@@ -496,12 +600,13 @@ async def bulk_upsert_with_retry(
 
     stats.changed = stats.committed
     logger.info(
-        "%s done: insert=%d, update=%d, batches=%d, retries=%d, elapsed_ms=%.1f",
+        "%s done: insert=%d, update=%d, batches=%d, retries=%d, quarantined=%d, elapsed_ms=%.1f",
         label,
         len(to_insert),
         len(to_update),
         stats.batches,
         stats.retries,
+        stats.quarantined,
         stats.elapsed_ms,
     )
     return stats

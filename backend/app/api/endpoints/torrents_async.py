@@ -1515,7 +1515,7 @@ async def tr_add_torrents_async(db: AsyncSession, downloaders: List[Any], *, cli
             "info_id": torrent_info_id,
             "downloader_id": bt_downloader.downloader_id,
             "downloader_name": downloader_name_to_use,  # ✅ 使用原始值保持主键一致
-            "torrent_id": torrent_info.id,
+            "torrent_id": str(torrent_info.id),
             "hash": str(torrent_info.hashString or "").strip().lower(),
             "name": torrent_info.name,
             "status": TorrentStatusMapper.resolve_transmission_status(torrent_info.status, torrent_info.error),
@@ -2170,7 +2170,7 @@ async def qb_add_torrents_async(db: AsyncSession, downloaders: List[Any], *, cli
             "completed_date": _parse_qb_epoch(_qb_get_attr(torrent_info, "completion_on", 0)),
             "tags": _qb_get_attr(torrent_info, "tags", ""),
             "category": _qb_get_attr(torrent_info, "category", ""),
-            "super_seeding": _qb_get_attr(torrent_info, "super_seeding", False),
+            "super_seeding": _qb_super_seeding_text(torrent_info),
             "enabled": 1,
             "create_time": create_time,
             "create_by": "admin",
@@ -2730,6 +2730,17 @@ def _qb_get_attr(obj: Any, key: str, default: Any = None) -> Any:
     if isinstance(obj, dict):
         return obj.get(key, default)
     return default
+
+
+def _qb_super_seeding_text(torrent_info: Any) -> str:
+    """qB super_seeding bool 归一为 "0"/"1" 文本（VARCHAR 列契约）。
+
+    PG(asyncpg) 严格类型检查下 Python bool 写入 super_seeding(VARCHAR) 列
+    会导致同步整批 DataError（存量债 2026-03/07 引入，2026-11-22 生产 PG
+    激活当天爆，info sync 回填断供）。口径对齐 torrent_crud_service 的
+    "0"/"1" 文本与 advanced_search _build_super_seeding_filter 白名单。
+    """
+    return "1" if _qb_get_attr(torrent_info, "super_seeding", False) else "0"
 
 
 def _qb_set_attr(obj: Any, key: str, value: Any, downloader_id: Optional[str] = None) -> None:
@@ -3705,7 +3716,7 @@ async def qb_add_torrents_info_only_async(
                 "completed_date": _parse_qb_epoch(_qb_get_attr(torrent_info, "completion_on", 0)),
                 "tags": _qb_get_attr(torrent_info, "tags", ""),
                 "category": _qb_get_attr(torrent_info, "category", ""),
-                "super_seeding": _qb_get_attr(torrent_info, "super_seeding", False),
+                "super_seeding": _qb_super_seeding_text(torrent_info),
                 "enabled": 1,
                 "create_time": create_time,
                 "create_by": "admin",
@@ -3748,7 +3759,7 @@ async def qb_add_torrents_info_only_async(
             "completed_date": _parse_qb_epoch(_qb_get_attr(torrent_info, "completion_on", 0)),
             "tags": _qb_get_attr(torrent_info, "tags", ""),
             "category": _qb_get_attr(torrent_info, "category", ""),
-            "super_seeding": _qb_get_attr(torrent_info, "super_seeding", False),
+            "super_seeding": _qb_super_seeding_text(torrent_info),
             "enabled": 1,
             "create_time": create_time,
             "create_by": "admin",
@@ -4068,7 +4079,7 @@ async def tr_add_torrents_info_only_async(
                 "info_id": torrent_info_id,
                 "downloader_id": bt_downloader.downloader_id,
                 "downloader_name": bt_downloader.nickname,
-                "torrent_id": torrent_info.id,
+                "torrent_id": str(torrent_info.id),
                 "hash": torrent_hash,
                 "name": torrent_info.name,
                 "status": TorrentStatusMapper.resolve_transmission_status(torrent_info.status, torrent_info.error),

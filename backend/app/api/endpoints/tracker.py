@@ -806,7 +806,7 @@ async def tr_add_torrents_tracker(db, downloader_vo, todo_tracker_list, torrent_
             # 修复异步查询: 先查询torrent_info_id
             result = await db.execute(
                 select(torrentInfoModel.info_id).where(
-                    torrentInfoModel.torrent_id == torrent_info.id,
+                    torrentInfoModel.torrent_id == str(torrent_info.id),
                     torrentInfoModel.downloader_id == downloader_id,
                 )
             )
@@ -972,7 +972,7 @@ async def tr_change_torrents_tracker(db, downloader_vo, todo_tracker_list, torre
         text(
             "update tracker_info set update_time=CURRENT_TIMESTAMP,dr=1 where torrent_info_id in (select info_id from torrent_info where torrent_id=:torrent_id and downloader_id=:downloader_id);"
         ),
-        {"torrent_id": torrent_info.id, "downloader_id": downloader_id},
+        {"torrent_id": str(torrent_info.id), "downloader_id": downloader_id},
     )
     # 添加新tracker数据
     current_time = datetime.now()
@@ -980,7 +980,7 @@ async def tr_change_torrents_tracker(db, downloader_vo, todo_tracker_list, torre
     # 先查询torrent_info_id(只需查询一次)
     result = await db.execute(
         select(torrentInfoModel.info_id).where(
-            torrentInfoModel.torrent_id == torrent_info.id,
+            torrentInfoModel.torrent_id == str(torrent_info.id),
             torrentInfoModel.downloader_id == downloader_id,
         )
     )
