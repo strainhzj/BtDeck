@@ -1,7 +1,17 @@
-## 2026-11-26 交接（实施完成）：PG 同步契约错修复（Fix-A~C）+ 高级搜索弹窗限高——本地全绿，待用户指令提交/部署
+## 2026-11-28 交接（未提交）：添加 size=0 占位 + TR 增量漏新增 + 全量无删除对账——三缺陷修复批
 
-- **状态**：交接方案已全部实施完成（Fix-A 字段归一 + Fix-B 行级隔离降级 + Fix-C 14 个新测试 + 前端两弹窗限高 CSS），本地门禁全绿（详见 progress.md 2026-11-26 续条目：全量 pytest 5902 绿/ Jest 155 套 2159 绿/ 真PG 契约 7/7/ lint 零变化/ mypy+black+flake8 净）。**Git 未提交**，提交/推送待用户指令（提交时按模块分批：fix(backend) torrents_async+tracker+sync_db_write+tests / fix(frontend) 两 vue）。
-- **下一步**：①用户指令后提交推送；②生产部署走 Hermes 异步链路（/root/BtDeck fetch origin/dev → build-and-export-images.sh → unraid wget -O 显式覆盖 + .btdeck-remote-deploy.sh，部署前锚点 backup-pre-<sha>，凭据通道 /root/btdeck-stash-files/.btdeck-deploy-credentials）；③验收六项：容器日志无 DataError / 生产 MCP `torrent_advanced_search` conditions `{"size_max": "0 KB"}` 返回 0 条（3 条 size=0 ≤一个同步周期回填；conditions 顶层键白名单不含 sort_by/sort_order）/ TR 新种子可入库 / 进度状态恢复更新 / backend 容器 healthy、control-ready 不再 503 / 前端弹窗限高生效。Fix-D 与 unraid DB_TYPE=sqlite env 清理仍默认不做待用户点名。
+- **状态**：本地全绿未提交（生产=4115f9b）。诊断（生产 MCP + 三轮 Hermes 只读取证 + 本地 17 项复现）→ 用户确认方案 → Fix-1/2/3 实施 + 新增 24 测试，全量 pytest 5976 绿（基线 5952+24）。详细记录见 progress.md 2026-11-28 条目。
+- **本批内容**：①Fix-1 添加轮询等 size 就绪（torrent_add_helpers.py `_vo_size_ready` + 耗尽后按最后命中 VO 占位落库 + `_apply_vo_refresh` 同口径防刷坏）——qB 新增种子瞬时态 size/added_on 异常字段→_safe_int→0 的占位缺陷；②Fix-2 `_coerce_activity_ts` 非正值（含 0）返 None（安全侧当活跃）+ 两过滤点日志降噪（数值 0 形态静默）——TR activityDate=0 新增种子被 12h 窗口漏 INSERT（RPC 存量 4846 同类）；③Fix-3 `_diff_and_mark_full_sync_removed`（DB 有效行−下载器全集→标 dr=1）挂三个全量调用点（qb full_snapshot_taken / tr full 未走窗口过滤形态含首次与清键回补 / info-only cycle_complete 非窗口过滤；预算截断轮不 diff）——镜像反向 stale 缺口（qb 13/tr_kpan 19/tr_lpan 3）。防御两道：空集跳过/超半跳过。
+- **方法学（复用）**：①qB 新增种子瞬时态返回异常实例字段是库行为（缺 key→ValueError 实例），_safe_int 吞掉归 0——落库前必须判定 size 就绪；②TR activityDate=0 是新添加未启动种子的常态形态，参与阈值比较会静默漏扫，非正值守同 None；③窗口过滤轮 base 非全集不可做反向删除 diff（会误标未处理部分为已删）；④源码守卫模式（inspect.getsource 断言）用于调用点防回退；⑤全量对账用 Hermes「DB hash 集导出 vs 下载器 RPC 全集」可比出双向缺口（正向漏新增/反向 stale）。
+- **遗留**：Git 提交/推送待用户指令；部署后验收点（新添加 size 即真实值/tr 缺口下轮增量补/stale 36 行首个 12h 全量轮闭合）；Fix-4（手动全量强制全量语义）未拍板；tracker 候选池 UniqueViolationError（既有）；compose DB_PASSWORD 弱兜底（高优先）。
+
+## 2026-11-26 交接（已发布）：4115f9b 回归保护批上线，双层契约错全链闭环，生产健康
+
+- **状态**：生产=4115f9b=origin/dev。全链：457592e（第一层 bool/int + 弹窗限高）→ e45b2d8（第二层 TR aware datetime 根除 + 207 缺口精确回补）→ 4115f9b（回归保护批：源码契约守卫 23 例 + Fix-B 单元 18 例 + 行为审计 4 例 + 日志根因类名语义修正 + helper 非 datetime 防御）。部署后验证：三容器 healthy、DataError=0/quarantined=0、PG 对账 qb|812/tr|9835/tr_kpan|9835/tr_lpan|828 与部署前基线逐一相等零漂移。回滚链 backup-pre-4115f9b（=e45b2d8）→backup-pre-e45b2d8（=457592e）→backup-pre-457592e（=0a70b28）。全链记录见 progress.md 2026-11-26 续二/三/四条目。
+- **保护矩阵**（防契约错回归）：源码守卫（写法不回退）→行为审计（产出类型不漂移）→PG 契约（数据层语义）→Fix-B 单元（止损机制不失效）。
+- **方法学（复用）**：①executemany 首坏参数 abort 掩盖后续坏参数——修一个类型错后必须复查同批参数的下一个；②隔离类日志记异常链根因类名（已修入 sync_db_write，取链上最后一个非 builtins 模块节点而非链尾）；③docker logs --since 用 T 分隔时间戳；④同步游标越过被隔离行不会自发回补——清 full_sync_state.json 的 tr_last_full/tr_full_done 键（qb 键独立）触发 force_full_sync；⑤部署脚本日期串不经本地 % 格式化时勿多写 %% 转义。
+- **遗留**：tr_kpan ~20 行 stale（下载器已删未同步，既有）；tracker 候选池 UniqueViolationError（既有）；backend env 陈旧 DB_TYPE=sqlite；compose DB_PASSWORD 弱兜底（高优先）；Fix-D 未做；progress.md 续二/三/四条目留存工作区待下次实质提交入仓。
+- **实施要点（复用）**：ORM int 比较在 PG 的错误签名是 UndefinedFunctionError（varchar = integer）而非 DataError，写路径 bulk 参数化才是 DataError（生产 510 次全来自 sync 写路径）——Fix-B 判定只需覆盖 DataError；pgserver 探针 PG（55433 trust）跑 pg_integration 需专用空库（postgres 库已被探针污染 42 表无 alembic_version 会撞基线守卫）且 test_bad_credentials_rejected / test_like_matrix[en-US-x-icu] 两例环境性必失败（trust 认证 / 无 ICU collation，CI 绿）。
 - **实施要点（复用）**：ORM int 比较在 PG 的错误签名是 UndefinedFunctionError（varchar = integer）而非 DataError，写路径 bulk 参数化才是 DataError（生产 510 次全来自 sync 写路径）——Fix-B 判定只需覆盖 DataError；pgserver 探针 PG（55433 trust）跑 pg_integration 需专用空库（postgres 库已被探针污染 42 表无 alembic_version 会撞基线守卫）且 test_bad_credentials_rejected / test_like_matrix[en-US-x-icu] 两例环境性必失败（trust 认证 / 无 ICU collation，CI 绿）。
 
 ## 2026-11-26 交接（历史）：方案确认记录

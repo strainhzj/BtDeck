@@ -748,3 +748,110 @@ async def test_refresh_existing_persists_with_real_sqlite_session(tmp_path):
             assert persisted.save_path == "/dl/qb"
     finally:
         engine.dispose()
+
+
+# ---------- Fix 2026-11-28：轮询等 size 就绪（qB 新增种子瞬时态 size=0 占位） ----------
+
+
+def test_vo_size_ready_edges():
+    """_vo_size_ready 边界：None/0/负值/异常对象实例/正数/脏值。"""
+    assert helpers._vo_size_ready({"size": None}) is False
+    assert helpers._vo_size_ready({"size": 0}) is False
+    assert helpers._vo_size_ready({"size": -1}) is False
+    assert helpers._vo_size_ready({"size": ValueError("missing key")}) is False  # 异常实例不可转
+    assert helpers._vo_size_ready({"size": "not-a-number"}) is False
+    assert helpers._vo_size_ready({}) is False
+    assert helpers._vo_size_ready({"size": 1024}) is True
+    assert helpers._vo_size_ready({"size": "921013378"}) is True
+    assert helpers._vo_size_ready({"size": 0.1}) is True
+
+
+async def test_wait_and_upsert_size_zero_then_ready(fast_poll, monkeypatch):
+    """首击 VO size=0（qB 新增瞬时态）继续轮询；次击 size>0 落库真实大小。
+
+    修复背景（生产实证 2026-11-27）：旧逻辑首击命中即落库 size=0 占位，
+    UI/MCP/统计最长 15 分钟看到空大小，直到下一轮 info sync 回填。
+    """
+    call_mock = _patch_lookup_call_with([_qb_vo(size=0, progress=0.0), _qb_vo(size=921013378)])
+    monkeypatch.setattr("app.services.torrent_lookup_service.call_downloader_api", call_mock)
+
+    db = MagicMock()
+    db.query.return_value.filter.return_value.filter.return_value.filter.return_value.first.return_value = None
+    row_stub = SimpleNamespace(info_id="i-1")
+    insert_mock = AsyncMock(return_value=row_stub)
+    monkeypatch.setattr("app.services.torrent_add_helpers._insert_torrent_record_with_retry", insert_mock)
+
+    row, created, err = await wait_and_upsert_torrent_row(
+        db, _make_store(_make_downloader()), _make_downloader(), HASH_A
+    )
+    assert err is None and created is True and row is row_stub
+    assert call_mock.await_count == 2  # 首击 size=0 未就绪 → 继续轮询
+    factory = insert_mock.await_args.args[1]
+    built = factory()
+    assert float(built.size) == 921013378.0  # 落库即真实大小，非占位 0
+
+
+async def test_wait_and_upsert_size_never_ready_timeout_fallback(fast_poll, monkeypatch):
+    """轮询耗尽仍 size=0（magnet 元数据未获取）：按最后命中 VO 占位落库。
+
+    与「从未出现」区分：err=None（不算轮询超时错误），行按占位创建，
+    交由后续同步链路回填（同旧行为兜底）。
+    """
+    call_mock = _patch_lookup_call_with([_qb_vo(size=0)] * 3)
+    monkeypatch.setattr("app.services.torrent_lookup_service.call_downloader_api", call_mock)
+
+    db = MagicMock()
+    db.query.return_value.filter.return_value.filter.return_value.filter.return_value.first.return_value = None
+    row_stub = SimpleNamespace(info_id="i-2")
+    insert_mock = AsyncMock(return_value=row_stub)
+    monkeypatch.setattr("app.services.torrent_add_helpers._insert_torrent_record_with_retry", insert_mock)
+
+    row, created, err = await wait_and_upsert_torrent_row(
+        db, _make_store(_make_downloader()), _make_downloader(), HASH_A, poll_retries=3
+    )
+    assert err is None  # 命中过（size 未就绪）不算超时错误
+    assert created is True and row is row_stub
+    assert call_mock.await_count == 3  # 三次都未就绪，耗尽轮询
+    factory = insert_mock.await_args.args[1]
+    built = factory()
+    assert float(built.size) == 0.0  # 占位落库（同步链路回填兜底）
+    assert built.name == "qb-name"  # 其余字段照常写入
+
+
+async def test_wait_and_upsert_size_zero_mixed_never_appears(fast_poll, monkeypatch):
+    """全程未出现（无命中）：维持原「轮询超时」错误语义，不误入占位分支。"""
+    call_mock = _patch_lookup_call_with([None] * 2)
+    monkeypatch.setattr("app.services.torrent_lookup_service.call_downloader_api", call_mock)
+    db = MagicMock()
+    row, created, err = await wait_and_upsert_torrent_row(
+        db, _make_store(_make_downloader()), _make_downloader(), HASH_A, poll_retries=2
+    )
+    assert row is None and created is False
+    assert err is not None and "轮询超时" in err
+
+
+def test_apply_vo_refresh_keeps_size_when_vo_not_ready():
+    """刷新白名单：VO size=0/异常形态不覆盖既有真实 size（重复添加场景防刷坏）。"""
+    row = SimpleNamespace(
+        name="real-name",
+        size=921013378.0,
+        status="seeding",
+        progress=100.0,
+        ratio=1.0,
+        error_reason=None,
+        save_path="/real",
+        tags="",
+        category="",
+        completed_date=None,
+        update_time=None,
+        update_by="old",
+    )
+    helpers._apply_vo_refresh(row, _qb_vo(size=0), operator="tester")
+    assert float(row.size) == 921013378.0  # 未就绪 size 不覆盖
+    assert row.name == "qb-name" and row.update_by == "tester"  # 其余白名单照常
+
+    helpers._apply_vo_refresh(row, _qb_vo(size=ValueError("missing key")), operator="tester")
+    assert float(row.size) == 921013378.0  # 异常实例（qB 库行为）同样不覆盖
+
+    helpers._apply_vo_refresh(row, _qb_vo(size=1024), operator="tester")
+    assert float(row.size) == 1024.0  # 就绪 size 正常覆盖

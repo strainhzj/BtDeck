@@ -190,9 +190,13 @@ def _build_row_from_vo(downloader: Any, info_hash: str, vo: Dict[str, Any], oper
 def _apply_vo_refresh(row: torrentInfoModel, vo: Dict[str, Any], operator: str) -> None:
     """按 VO 刷新既有行的实时字段白名单（重复添加/重建场景：不等下一轮定时同步）。"""
     row.name = vo.get("name") or row.name
-    # 防御：size/progress/ratio 转换异常时保留旧值（单字段脏数据不炸整行刷新）
+    # 防御：size/progress/ratio 转换异常时保留旧值（单字段脏数据不炸整行刷新）；
+    # 另：VO size 未就绪（<=0，qB 新增种子瞬时态/magnet 元数据未获取）时同样
+    # 保留旧值——重复添加场景不得把已有真实 size 刷回占位 0（同 _vo_size_ready 口径）
     try:
-        row.size = float(vo.get("size") or 0)
+        new_size = float(vo.get("size") or 0)
+        if new_size > 0:
+            row.size = new_size
     except (TypeError, ValueError):
         pass
     try:
@@ -216,6 +220,21 @@ def _apply_vo_refresh(row: torrentInfoModel, vo: Dict[str, Any], operator: str) 
     row.update_by = operator
 
 
+def _vo_size_ready(vo: Dict[str, Any]) -> bool:
+    """判定 VO 的 size 是否已就绪（>0）。
+
+    qB 对新增种子的瞬时态可能对 size/added_on 等字段返回异常实例
+    （qbittorrent-api 缺 key 时返回 ValueError 实例的库行为），经
+    TorrentLookupService._safe_int 归零后 VO.size=0。此时尚未拿到真实
+    大小，落库会写死占位 0（生产实证 2026-11-27：添加后 12 分钟内
+    UI/MCP/统计全部看到 size=0，直到下一轮 info sync 才回填）。
+    """
+    try:
+        return float(vo.get("size") or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 async def wait_and_upsert_torrent_row(
     db: Any,
     store: Any,
@@ -229,9 +248,14 @@ async def wait_and_upsert_torrent_row(
     """添加成功后统一「轮询定位 + 落库/刷新」种子行（单/批量添加共用）。
 
     流程：
-    1. TorrentLookupService.get_by_hash 轮询（命中即停；远程异常也重试，
-       瞬时故障不直接判死）；
-    2. upsert：无行→按 VO 创建（SQLite 写锁重试，锁四件套内联本模块）；
+    1. TorrentLookupService.get_by_hash 轮询；命中即停的条件是「命中且
+       size 就绪（>0）」——qB 新增种子瞬时态 size=0 时继续轮询等待真实
+       大小（Fix 2026-11-28：避免落库占位 0 后要等下一轮 15 分钟 info
+       sync 才回填）；远程异常也重试，瞬时故障不直接判死；
+    2. 超时兜底：若曾命中但 size 始终未就绪（magnet 元数据未获取等），
+       按最后一次命中的 VO 落库占位（同旧行为，交由同步链路回填）；
+       从未命中才返回轮询超时错误；
+    3. upsert：无行→按 VO 创建（SQLite 写锁重试，锁四件套内联本模块）；
        有行→刷新实时字段白名单（{_REFRESH_FIELDS_NOTE}）。
 
     Returns:
@@ -249,16 +273,26 @@ async def wait_and_upsert_torrent_row(
     downloader_id = str(downloader.downloader_id)
     vo: Optional[Dict[str, Any]] = None
     last_err: Optional[str] = None
+    # 命中但 size 未就绪的最后一次 VO：超时后按它落库占位（magnet 兜底）
+    hit_unready_vo: Optional[Dict[str, Any]] = None
     for _ in range(max(1, retries)):
         vo, err = await lookup.get_by_hash(downloader_id, info_hash)
         if err is not None:
             last_err = err
         if vo is not None:
-            break
+            if _vo_size_ready(vo):
+                break
+            hit_unready_vo = vo
+            vo = None  # 命中但未就绪：继续轮询等真实 size
         await asyncio.sleep(max(0.0, interval))
 
     if vo is None:
-        return None, False, last_err or "下载器中未出现该种子（轮询超时）"
+        if hit_unready_vo is not None:
+            # 种子确实已在下载器中（轮询期见过），仅 size 未就绪（magnet
+            # 元数据未获取等）：按占位 VO 落库，交由同步链路回填
+            vo = hit_unready_vo
+        else:
+            return None, False, last_err or "下载器中未出现该种子（轮询超时）"
 
     # 落库异常不捕获：向上抛给调用方既有 except 链——批量路径依赖它提取
     # sqlite_errorcode 做锁复发鉴别（_add_one_torrent 错误格式化），单添加路径

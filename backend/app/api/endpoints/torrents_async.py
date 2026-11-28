@@ -22,7 +22,7 @@ import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from pathlib import Path
-from typing import Dict, Any, Optional, List, Callable, Awaitable
+from typing import Dict, Any, Optional, List, Callable, Awaitable, Set
 from sqlalchemy.exc import OperationalError
 
 from sqlalchemy import select, update, exists
@@ -103,20 +103,33 @@ def _log_tracker_sync_exception(
 
 
 def _coerce_activity_ts(value: Any) -> Optional[float]:
+    """activityDate → epoch 秒；None/非正值（含 0）返回 None。
+
+    0 视同 None（无法判定→调用点安全侧当活跃处理）的契约依据：TR 新添加
+    未启动的种子 activityDate=0（生产实证 2026-11-27：tr 实际 9837 vs
+    DB 9836 的缺口种子即此形态，RPC 侧同类存量 4846），若把 0 当有效
+    epoch 参与 12h 活动窗口比较（0 < threshold）会被静默过滤，新增种子
+    最长 12h 不可见（不 INSERT）。
+    """
     if value is None:
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        coerced = float(value)
+        # 非正值=无有效活动记录（TR 新增未启动种子 activityDate=0）：
+        # 返回 None 让调用点按安全侧「当活跃处理」，避免被窗口过滤漏扫
+        return coerced if coerced > 0 else None
     if isinstance(value, datetime):
         dt = value
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        return dt.timestamp()
+        ts = dt.timestamp()
+        return ts if ts > 0 else None
     if isinstance(value, str):
         try:
-            return float(value)
+            coerced = float(value)
         except (TypeError, ValueError):
             return None
+        return coerced if coerced > 0 else None
     return None
 
 
@@ -1397,11 +1410,19 @@ async def tr_add_torrents_async(db: AsyncSession, downloaders: List[Any], *, cli
                 activity_date = getattr(t, "activityDate", None)
             activity_ts = _coerce_activity_ts(activity_date)
             if activity_ts is None:
-                logger.warning(
-                    "[TR_INFO] activity_date parse failed; treating as active. "
-                    f"value={activity_date!r} type={type(activity_date).__name__} "
-                    f"id={getattr(t, 'id', None)} hash={getattr(t, 'hashString', None)}"
-                )
+                # activityDate=0（TR 新增未启动种子的已知常态形态）与解析失败
+                # 统一安全侧当活跃处理；仅真解析失败打 warning（存量 0 值达
+                # 千级，全打会产生持续日志噪音）
+                if not (
+                    isinstance(activity_date, (int, float))
+                    and not isinstance(activity_date, bool)
+                    and activity_date <= 0
+                ):
+                    logger.warning(
+                        "[TR_INFO] activity_date parse failed; treating as active. "
+                        f"value={activity_date!r} type={type(activity_date).__name__} "
+                        f"id={getattr(t, 'id', None)} hash={getattr(t, 'hashString', None)}"
+                    )
                 active_torrents.append(t)
                 continue
             if activity_ts >= recent_threshold:
@@ -1630,6 +1651,21 @@ async def tr_add_torrents_async(db: AsyncSession, downloaders: List[Any], *, cli
     # 效果：允许其他下载器同步任务立即读取到最新数据，避免"database is locked"错误
     logger.debug("[PERF] 批量写入完成，立即提交外层事务以释放数据库锁...")
     await db.commit()
+
+    if not (_TR_FULL_SYNC_DONE.get(downloader_id) and not force_full_sync):
+        # 本轮未走活动窗口过滤（base 即下载器全集；含首次同步/全量标记被
+        # 清除的回补轮/12h 到期全量）：反向删除对账。TR 无任何种子级删除
+        # 标记通道（生产实证 stale 22 行），全量轮补齐镜像语义；防御规则见
+        # helper。窗口过滤轮（增量形态）base 非全集，不做 diff
+        tr_full_hash_set = {str(t.hashString or "").strip().lower() for t in torrent_info_list if t.hashString}
+        await _diff_and_mark_full_sync_removed(
+            db,
+            downloader_id,
+            tr_full_hash_set,
+            set(existing_torrents_cache.keys()),
+            bt_downloader.nickname,
+            label="TR_FULL_SYNC",
+        )
 
     # 第三阶段：处理 tracker 同步和备份（独立事务，避免长时间持有锁）
     logger.debug("[PERF] 开始处理 tracker 同步和备份...")
@@ -2273,6 +2309,19 @@ async def qb_add_torrents_async(db: AsyncSession, downloaders: List[Any], *, cli
         # 主写库已 durable commit（commit 失败即抛，不会到达此处）；
         # tracker 阶段（后续独立事务）失败不应阻止 info 全量标记
         _mark_qb_full_sync(downloader_id, now_ts)
+        # 全量快照持有下载器全集：反向删除对账（镜像下载器侧删除，
+        # 消除仅靠增量 removed 信号的 stale 缺口；防御规则见 helper）
+        downloader_hash_set = {
+            str(_qb_get_attr(t, "hash") or "").strip().lower() for t in torrent_info_list if _qb_get_attr(t, "hash")
+        }
+        await _diff_and_mark_full_sync_removed(
+            db,
+            downloader_id,
+            downloader_hash_set,
+            set(existing_torrents_cache.keys()),
+            bt_downloader.nickname,
+            label="QB_FULL_SYNC",
+        )
 
     # 第三阶段：处理 tracker 同步和备份（独立事务，避免长时间持有锁）
     logger.debug("[PERF] 开始处理 tracker 同步和备份...")
@@ -3298,6 +3347,49 @@ async def _mark_qb_removed_torrents(db: AsyncSession, downloader_id: str, remove
         raise
 
 
+async def _diff_and_mark_full_sync_removed(
+    db: AsyncSession,
+    downloader_id: str,
+    downloader_hashes: Set[str],
+    existing_hashes: Set[str],
+    nickname: str,
+    *,
+    label: str,
+) -> None:
+    """全量同步收尾的反向删除对账：DB 有效行中不在下载器全集内的 hash 标 dr=1。
+
+    修复镜像反向缺口（生产实证 2026-11-28：qb 13/tr_kpan 19/tr_lpan 3 行
+    stale——下载器侧已删、DB 未标记，种子列表出现僵尸行）：
+    - qB 原仅有增量 removed 信号一条删除通道（断供期/重启丢信号即永久
+      stale），全量快照路径无删除 diff；
+    - TR 完全没有种子级删除标记逻辑。
+    本函数仅在「本轮持有下载器全集」（非活动窗口过滤形态）时调用；写入
+    复用 _mark_qb_removed_torrents（统一写治理 + dr=0 部分唯一索引安全）。
+
+    防御（误删保护）：
+    - 下载器返回空集时跳过（API 异常静默空列表时宁可漏不误删）；
+    - 拟删除数超过 DB 有效行一半时视为异常快照，warning 后跳过本轮 diff
+      （真清空库属于极罕见运维场景，由人工/后续轮次处理，不做自动半删）。
+    """
+    if not downloader_hashes:
+        logger.warning(f"[{label}] {nickname} 下载器返回空集，跳过反向删除对账（防误删）")
+        return
+    removed_hashes = sorted(existing_hashes - downloader_hashes)
+    if not removed_hashes:
+        return
+    if len(removed_hashes) * 2 > len(existing_hashes):
+        logger.warning(
+            f"[{label}] {nickname} 拟删除 {len(removed_hashes)}/{len(existing_hashes)} 行"
+            "超过一半，疑似异常快照，跳过本轮反向删除对账"
+        )
+        return
+    stats = await _mark_qb_removed_torrents(db, downloader_id, removed_hashes)
+    logger.info(
+        f"[{label}] {nickname} 反向删除对账完成：标记 dr=1 {stats.committed} 行"
+        f"（DB 有效 {len(existing_hashes)}，下载器全集 {len(downloader_hashes)}）"
+    )
+
+
 # ==============================================================================
 # 种子信息同步（不含 tracker，用于高频种子信息同步）
 # ==============================================================================
@@ -3952,11 +4044,19 @@ async def tr_add_torrents_info_only_async(
             activity_date = getattr(t, "activity_date", None) or getattr(t, "activityDate", None)
             activity_ts = _coerce_activity_ts(activity_date)
             if activity_ts is None:
-                logger.warning(
-                    "[TR_INFO] activity_date parse failed; treating as active. "
-                    f"value={activity_date!r} type={type(activity_date).__name__} "
-                    f"id={getattr(t, 'id', None)} hash={getattr(t, 'hashString', None)}"
-                )
+                # activityDate=0（TR 新增未启动种子的已知常态形态）与解析失败
+                # 统一安全侧当活跃处理；仅真解析失败打 warning（存量 0 值达
+                # 千级，全打会产生持续日志噪音）
+                if not (
+                    isinstance(activity_date, (int, float))
+                    and not isinstance(activity_date, bool)
+                    and activity_date <= 0
+                ):
+                    logger.warning(
+                        "[TR_INFO] activity_date parse failed; treating as active. "
+                        f"value={activity_date!r} type={type(activity_date).__name__} "
+                        f"id={getattr(t, 'id', None)} hash={getattr(t, 'hashString', None)}"
+                    )
                 active_torrents.append(t)
             elif activity_ts >= recent_threshold:
                 active_torrents.append(t)
@@ -4200,6 +4300,19 @@ async def tr_add_torrents_info_only_async(
     await _emit_info_progress(progress_callback, last_processed_hash)
     if cycle_complete:
         _mark_tr_full_sync(downloader_id, now_ts if force_full_sync else None)
+        if not (_TR_FULL_SYNC_DONE.get(downloader_id) and not force_full_sync):
+            # 本轮覆盖全集（非窗口过滤形态；含首次/清键回补/续跑收尾轮）且
+            # cycle_complete（无预算截断——截断轮的 base 虽是全集但只处理了
+            # 前缀，diff 会误标未处理部分）：反向删除对账，防御规则见 helper
+            tr_info_hash_set = {str(t.hashString or "").strip().lower() for t in base_torrents if t.hashString}
+            await _diff_and_mark_full_sync_removed(
+                db,
+                downloader_id,
+                tr_info_hash_set,
+                set(existing_torrents_cache.keys()),
+                bt_downloader.nickname,
+                label="TR_INFO_SYNC",
+            )
     if progress_callback is None:
         return None
     return {

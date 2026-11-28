@@ -1,3 +1,46 @@
+## 2026-11-28：添加种子 size=0 占位 + TR 增量漏新增 + 全量无删除对账——三缺陷修复（本地全绿，未提交）
+
+- **诊断与验证**（生产 MCP 取证 + 三轮 Hermes 只读取证 + 本地 17 项代码级复现全过）：
+  - **问题1 添加种子大小为空**：11-27 23:18 添加的两条 qb 种子落库 size=0（下载器侧实际 921013378/919455286 正常）。根因：`wait_and_upsert_torrent_row` 首击轮询命中即落库，qB 新增种子瞬时态对 size/added_on 返回异常字段（库缺 key 返回 ValueError 实例行为）→ `_safe_int` 吞掉归 0 → 占位落库（added_date 带微秒=走 default=now 分支的铁证）。回填依赖 15 分钟 info sync（23:30 轮 qb update=800 已自愈，update_time 同秒铁证）——非写入故障，是「占位 0 + 长回填窗口」可用性缺陷。
+  - **问题2 全量同步没有同步所有数据**（三独立缺口）：①tr 正向缺口 1（实际 9837 vs DB 9836）——`_coerce_activity_ts(0)` 返 0.0 非 None，TR 新添加未启动种子 activityDate=0 被 12h 活动窗口过滤漏 INSERT（RPC 侧同类存量 4846，增量路径不自愈，12h 全量轮补）；②反向 stale 36 行（qb 13/tr_kpan 19/tr_lpan 3）——qb 仅增量 removed 信号一条删除通道（断供期丢信号即永久 stale、全量快照分支无删除 diff），TR 完全无种子级删除标记；③手动「全量同步」仍受 12h full_sync_state 控制（语义问题，Fix-4 未拍板不做）。
+  - 写链路健康实证：quarantined=0/无 DataError/全库 size NULL=0、size=0 回填后 0。
+- **修复**（方案先获用户确认，直接开工）：
+  - **Fix-1 轮询等 size 就绪**（torrent_add_helpers.py）：`wait_and_upsert_torrent_row` 新增 `_vo_size_ready`（size>0 判定，异常/脏值返 False），轮询条件改为「命中且 size 就绪才落库，否则继续轮询」；轮询耗尽后按最后一次命中 VO 占位落库（magnet 元数据未获取兜底，与从未出现的「轮询超时」错误语义区分）；`_apply_vo_refresh` 的 size 刷新加同口径保护（VO size<=0 不覆盖既有真实值——重复添加场景防刷坏）。
+  - **Fix-2 activityDate=0 当活跃处理**（torrents_async.py）：`_coerce_activity_ts` 数值/datetime/str 三分支统一「非正值返 None」；两处窗口过滤调用点配套降噪——数值非正形态（已知常态）静默当活跃，仅真解析失败打 warning（防 4846 存量千级日志噪音）。full（tr_add_torrents_async）/info-only（tr_add_torrents_info_only_async）两处过滤点同受益。
+  - **Fix-3 全量反向删除对账**（torrents_async.py）：新 helper `_diff_and_mark_full_sync_removed`（DB 有效行 hash 集 − 下载器全集 → 复用 `_mark_qb_removed_torrents` 标 dr=1，软删可恢复），防御两道：下载器空集跳过（宁漏不误删）、拟删除数超 DB 有效行一半跳过（疑似异常快照）。三个调用点：qb full_snapshot_taken 分支 / tr full「本轮未走窗口过滤」形态（含首次同步与清键回补轮）/ info-only cycle_complete 且非窗口过滤（预算截断轮不 diff 防误标未处理部分）。窗口过滤增量轮不做（base 非全集）。
+- **测试**（新增 24 例，全量 5976 绿 = 基线 5952+24 吻合）：Fix-1 五例（_vo_size_ready 边界/size=0→就绪落库真实值/耗尽占位兜底/全程未出现维持超时语义/refresh 防刷坏含异常实例形态）；Fix-2 十三例（coerce 契约 11 例：0/0.0/负值/"0"/1970 datetime→None、正值/正 str 透传、垃圾串/未知类型 None、naive UTC 口径 + 窗口过滤行为级 + 两调用点降噪源码守卫）；Fix-3 六例（正常 diff 传参/无差异不写/空集跳过/超半跳过/恰好一半边界通过/三调用点+防御源码守卫）。
+- **验证**：改动面 black/flake8/mypy 全净；相关面 171 例全过（contract_guard/shape_behavior/quarantine/batch_add/info_budget/governance/tracker_budget/tr_batches/sync_review/coordinator/checkpoint/db_write/observability）；全量 pytest **5976 passed/75 skipped**（437s 单进程零失败）；git diff 八处 hunk 全部落在修复区域无意外重排。前端未碰，Jest 不适用。
+- **未做**：Git 提交/推送待用户指令；生产部署与验收（新添加种子 size 即真实值/tr 缺口种子下轮增量 INSERT/stale 36 行在下次 12h 全量轮标记）待部署后自然验证；Fix-4（手动全量强制全量语义）未拍板不做；生产 stale 现状（qb 13/tr_kpan 19/tr_lpan 3）部署后首个全量轮闭合。
+
+## 2026-11-26（续四）：回归保护体系 4115f9b 提交推送 + 部署上线（同步链路健康，PG 对账零漂移）
+
+- **回归保护批**（用户指令“添加更加全面的回归测试”）：新增三层防护 + 两处配套小修，提交 4115f9b（7 文件 +769/-18）推 origin/dev（e45b2d8..4115f9b），提交后全量复验双绿（pytest 5952 绿含新增 45 例 / Jest 155 套 2159 绿）。
+  - **源码契约守卫** test_sync_row_contract_guard.py（23 例）：8 正向（修复落点安全形态必须存在且次数一致）+7 反向（历史事故危险模式禁现）+金丝雀自检（仿 alembic_dialect_guard）——堵住「PG 契约测试自造行 dict、行构造点回退不红」的保护缺口。
+  - **Fix-B 隔离机制单元** test_sync_db_write_quarantine.py（18 例）：判定函数（含真实 asyncpg 三层链形态）/行为级降级隔离（SQLite+DataError 注入）/非编码错误不吞/锁冲突既有路径不变/日志根因类名。
+  - **行为级行 dict 类型审计** test_sync_row_shape_behavior.py（4 例）：生产同形态 fake 种子（Status 枚举/aware datetime/epoch fields/qB bool）驱动真实同步函数，捕获 bulk 输入断言四类契约字段类型。
+  - **配套小修（测试过程实抓）**：①_root_cause_type_name 语义修正——asyncpg 真实链 [DBAPIError→DataError→TypeError]，原「取链尾」输出 TypeError 仍误导，改「链上最后一个非 builtins 模块节点」正确输出驱动层 DataError；②_tr_datetime_naive_local 非 datetime 输入防御（库升级漂移时返回 None 宁列 NULL 不崩行）。
+- **部署**（Hermes run_9a8315e83c5b4db2bfcb2ec213a64c71 构建 19.6min + run_5f79f99284c04aab860be159281ffce8）：双 tar sha256 双侧 MATCH→锚点 backup-pre-4115f9b（backend ca7ed3095d08/frontend 7261186cc071）→remote-deploy rc=0→8401 关。验证全过：三容器 healthy、gitSha=4115f9b7501e…40 位 dirty=false、compose sha 未动、**DataError=0/quarantined=0/Traceback=0**、首轮 info sync 4 下载器全 success（增量形态 scanned=0/8/9/798）、**PG 对账 qb|812/tr|9835/tr_kpan|9835/tr_lpan|828 与部署前基线逐一相等零漂移**。full_sync_state.json 未动（同步健康无回补需求）。
+- **生产现状**：生产=4115f9b=origin/dev；回滚链 backup-pre-4115f9b（=e45b2d8）→backup-pre-e45b2d8（=457592e）→backup-pre-457592e（=0a70b28）。
+- **过程教训**：部署脚本日期串不经本地 % 格式化时勿多写 %% 转义（否则远程 date 输出字面量 %Y-…，验证段作废需只读重采）。
+
+## 2026-11-26（续三）：断供期缺口排查闭环——TR 残留 aware datetime 契约错根除 + e45b2d8 部署 + 207 缺口精确回补
+
+- **用户反馈「断供期有新种子没同步」排查证实**：457592e 部署后 TR 系写链路仍 ~98% 行隔离（Fix-B 兕底非致命，coordinator 照报 success；qB 797/797 全恢复不受影响）。根因二层：transmission_rpc 7.x done_date/added_date 返回 **aware datetime**，写 timestamp-without-tz 列 asyncpg 必 DataError（can't subtract offset-naive and offset-aware，$14/completed_date）——已完成种子 doneDate 非 0 全中招（~98%）、未完成行 None 绕过（~2%），隔离率精确吻合。断供期同形错被 torrent_id int（$4）掩盖（executemany 首坏参数 abort、completed_date 排后），457592e 修 torrent_id 后暴露。排查拖累：隔离日志 error_type 记外层包装类名（DBAPIError）而非链上根因。
+- **修复 e45b2d8**（提交推送 457592e..e45b2d8，提交后全量复验 pytest 5907 绿/Jest 155 套全绿）：torrents_async.py 新增 _tr_datetime_naive_local（aware→naive 本地墙钟，与 _parse_qb_epoch 口径一致，naive 幂等），全量/info_only 两处 completed_date 归一；torrent_sync.py 同步版 tr_add_torrents（种子添加流程活跃路径）torrent_id str()+added_date/completed_date 归一（psycopg2 不报错但 aware UTC 字面入库偏 8h——W2 决策 8 同源遗留面收口）；sync_db_write.py 隔离/降级日志 error_type 改记异常链根因类名（_root_cause_type_name）；PG 契约测试扩至 9 例（aware 负例/修复形态正例/直写 DataError 钉死）+helper 单测 5 例。
+- **部署与回补**（Hermes run_884178678c364a3aa513a8cc5d24c7ab 构建 20.4min + run_5c022fe53bc74be1a377223f8dc781f5 部署）：双 tar sha256 双侧 MATCH→锚点 backup-pre-e45b2d8（backend 0e1f87cedc43/frontend 8eb6ae9eab06）→**remote-deploy 前清 full_sync_state.json 的 tr_last_full/tr_full_done 两组键（3 个 tr 系 UUID，有断言+备份+sha 双侧核验；qb 键保留）**→重启后首轮 info sync 即 force_full_sync 全量 diff。验收：**quarantined 全 0**（tr insert 合计 196/tr_kpan 11/qb update 798 零隔离）、DataError=0、PG 对账 tr 9639→**9835**/tr_kpan 9824→**9835**（缺口 207 精确闭合，create_time 全落在部署后窗口）、size=0 残留 0、compose sha 未动。
+- **生产现状**：生产=e45b2d8=origin/dev；回滚链 backup-pre-e45b2d8（=457592e）→backup-pre-457592e（=0a70b28）。
+- **方法学沉淀**：①executemany 首坏参数 abort 会掩盖后续坏参数——修一个类型错后必须警惕同批参数中的下一个（本次 torrent_id→completed_date 即此模式）；②隔离类日志必须记异常链根因类名；③docker logs --since 不接受空格分隔时间戳（用 T 分隔或时长），否则报错被管道吞、grep 静默返 0 造成验收假象；④同步游标越过被隔离行后不会自发回补，需清 full_sync_state.json 对应全量标记触发 force_full_sync（qb 键与 tr 键独立可精清）。
+- **遗留**：tr_kpan ~20 行 stale（下载器侧已删未同步，镜像反向缺口，既有问题）；tracker 候选池 UniqueViolationError（既有）；backend env 陈旧 DB_TYPE=sqlite；compose DB_PASSWORD 弱兜底（高优先）。
+
+## 2026-11-26（续二）：457592e 提交推送 + 全量复验双绿 + 生产部署完成（六项验收全过）
+
+- **提交推送**：d95ec7b fix(backend)（Fix-A/B/C，5 文件 +593）→ 13ced62 fix(frontend)（弹窗限高）→ 457592e chore（progress/feature_list/session-handoff + .gitignore 补 .pi/）三提交推 origin/dev（0a70b28..457592e）。
+- **全量复验（提交后）**：pytest 5902 passed/73 skipped（355.6s 单进程零失败）+ Jest 155 套 2159 绿 + typecheck exit 0。
+- **部署**（Hermes run_29a6290bcc714268807aba5ccd17cc92 构建 19.2min + run_ddc1852cd9324cdab4dd013c25ff26cd 传输部署）：/root/BtDeck fetch 一次成功 reset 457592e（porcelain 空、dirty=false）→ 双 [OK] image built + 双 tar（backend 366327296B sha256 021d6a79… / frontend 203881472B sha256 a3f50368…）→ 预检门禁全过（运行时 NORMAL 无迁移窗口）→ 锚点 backup-pre-457592e（backend 2eff8693be12 / frontend 5723e1ffff17）→ wget -O 显式覆盖 sha256 双侧 MATCH → remote-deploy rc=0 → 8401 已关。compose sha 部署前后一致（60f3caee…909b）。
+- **验收六项全过**：①日志无 DataError/类型错误签名（5m 窗实查）；②生产 MCP `torrent_advanced_search` `{"size_max":"0 KB"}` **total=0**——原 3 条 size=0 行已回填真实 size（454703685/902213117/1029008418 B，added_at 与生产取证三行吻合）；③TR sync 恢复 success（c04cc424 finalize outcome=success，15m 内 4 次 run 全 success error_count=0、scanned=9835；断供期下载器无新增种子 added_date_min 11-25=0 条，真实加种路径待下次自然验证——INSERT 形态已被真 PG 用例钉死）；④进度/状态恢复更新（sync success + 查询行 state/progress 正常）；⑤三容器 healthy、/health/ready 200、/health/control-ready 200（不再 503）、/health/live gitSha=457592ef…40 位 dirty=false、alembicHead=d5e6f7a8b9c0 不变；⑥限高规则在生产三个页面级 chunk CSS 各 1 处（torrents/torrents-traditional/torrent-detail，run_df3e09ae65554d62aff4f57b5b05d1f1 容器内 grep 实证，规则原文与 13ced62 一致）。
+- **生产现状**：生产=457592e=origin/dev；回滚锚点 backup-pre-457592e（=0a70b28 PG 模式）。
+- **遗留观察（非本批）**：①tracker 候选池任务 UniqueViolationError（idx_tracker_keyword_unique 重复插入）2 ERROR/6 Traceback——本批三提交 git diff 实证不碰候选池代码，既有问题待单独修（ON CONFLICT 或去重）；②maintenance-intent.json 残留（state=PREPARING attempt 2e53e7c3，11-22 已 ACTIVATED 的遗留，运行时探针判 stale 放行，文件未动）；③backend 容器 env 陈旧 DB_TYPE=sqlite 仍在（未动）；④compose DB_PASSWORD 弱兜底待加固（高优先待办不变）。
+
 ## 2026-11-26（续）：PG 同步契约错修复（Fix-A~C）+ 高级搜索弹窗限高实施完成（本地全绿，未提交）
 
 - **实施**（方案已获用户确认，直接开工）：
