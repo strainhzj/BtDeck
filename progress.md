@@ -9128,3 +9128,20 @@ task .6「桌面双模式对齐」窗口链路全矩阵实测通过并置 done�
 - **103 行清理（Hermes 运维，dry-run 断言→UPDATE→终态三步）**：断言 candidates=103/parent_active=0 过 → UPDATE tracker_info SET dr=1（update_by='system'）rowcount=103 → 终态：dr=0 Unknown host=0、NULL/empty host=0，tracker 活跃行 32667→32564 精确 -103 无附带影响。软删与 mark_removed 语义一致；父种子从回收站恢复场景由守卫+mark_removed 自愈兜底。
 - **部署过程两起事故（Hermes 自愈，无残留）**：①首轮构建假成功（外部并发 docker image prune -a 吞掉 export，11-28 旧 tar 被当新产物）——补三道闸（并发门/镜像在库+revision label/tar mtime 新于构建启动）后重跑；②部署脚本继承 `%%` 日期串 bug（--since 收字面量致日志窗口静默空返）——改容器 StartedAt 窗口重跑全部只读取证。三条教训已沉淀 btdeck-deploy 技能。
 - **遗留（转观测/用户侧）**：①写端点 host 落库回归=用户 UI 手动加 tracker 顺手验收（自动化已由源码守卫+单测覆盖）；②advanced_search tracker_url contains 按 P0 关闭、模板用量增长再议两段式改写；③多域名多选复合索引 (torrent_info_id, lower(tracker_host)) 转部署后观测清单（R3 教训：先 EXPLAIN 实证 planner 买账）；④远端 /mnt/cache/appdata/docker/btdeck/ 双 tar 待用户手动清理；⑤tracker_status_sync 对 dict-repr 行的 debug 噪音随清理消失。
+
+## 2026-11-30（三）：docs-only 重新部署 8860965 上线（生产与 origin/dev HEAD 精确对齐）
+
+- **背景**：用户指示「提交并推送修改，然后重新部署」。工作区实况：代码批 a1c865e 与文档批 c92a4fe 已提交推送，剩余 5 个 untracked——按 2026-11-30 既定记录「随下批实质提交入仓」处理：四份文档入仓（DESIGN.md 设计系统索引 / PLANS/dashboard-redesign-2026-11.md 补齐 PLANS/README 悬空引用 / btdeck-cleaning-screening-v1.md 清理初筛存档 / btdeck-unraid-mcp-connection.md MCP 连接记录，密钥扫描仅格式说明无本体、.pi/ 已 gitignore）；design-mockups/ 留本地（radar1 时序缺陷 W3 未修，既定批外决策）。提交 8860965 推送。
+- **部署**：8860965 上线（与 a1c865e 代码零差异、alembic 空跑 already at head c8b7a6d5e4f3；仅使生产 gitSha 与 origin/dev HEAD 精确一致）。双 tar sha256 86b92905…444c01 / d7d6ecfb…9013e8；锚点 backup-pre-8860965（=a1c865e 现行双镜像）。验证全过：三容器 healthy、gitSha=8860965…01217、compose 零触碰（60f3caee…）、启动窗 ERROR=0/DataError=0/quarantined=0（preset_key=error_status 为 INFO 级已知噪声非错误）、getList 200、tracker_info dr=0 部署前后均 32564。远端 a1c865e 批遗留旧 tar 已清理。
+- **过程波折**：首轮预检段被本地脚本 % 转义 bug 拦停（curl %{http_code} 被 Python % 格式化误解析 ValueError）——按「失败即停」生产零变更，批准修正后续跑成功；与 %% 日期坑同族，教训已补进 btdeck-deploy 技能。
+- **本节按部署后记录惯例留存工作区未提交**，下次实质提交一并入仓。
+
+## 2026-11-30（四）：tracker 域筛选 review 修复批——超长 netloc 守卫 + 候选域名同源 + legacy 全过滤对账逃生口
+
+- **背景**：用户要求对治理批（8140561/a1c865e）做修复到位性审查。审查确认常规路径无回归（后端定向 378 + 前端 174 全绿；qB/TR 四写端点经模拟回读落库即可筛；端口/多选/命中标记/advanced_search tracker_url 无回归），同时抓出三个边界缺陷，本批修复。
+- **F1（P1）超长 netloc**：迁移 c8b7a6d5e4f3 与四写端点均未限宽——tracker_host 列 VARCHAR(256)，253 字符域名 + :443 即 257 字符；本地 PG16.2 单用户模式复现 22001 且事务回滚（含已软删行也触发，会阻断升级/启动）。修复：①`tracker_mapper.extract_tracker_host` 中央限宽（TRACKER_HOST_MAX_LENGTH=256，超长归 'Unknown' 占位、与解析失败同语义）——同步/legacy/手动写端点全部调用点一次收口；②迁移同款守卫（_HOST_COLUMN_WIDTH=256，超长行跳过回填保持原值，计数入日志）。已部署的生产不受影响（311 行无超长形态），守卫只保护未来重放。
+- **F2（P2）候选域名与命中面漂移**：tracker-domains 候选此前并取 tracker_url 提取——host 为 NULL/'Unknown' 的不可命中行（无 scheme 旧数据、dict-repr 污染残留）仍进下拉、选中恒空。修复：候选仅从 tracker_host 提取（与 host 两条件命中面同源）。实测：legacy.example:8443/announce（无 scheme、迁移不回填）行治理后命中 1→0 但候选仍在；修复后不再出现。
+- **F3（P3）legacy 全过滤对账**：a1c865e 守卫把 qb 回报全过滤时 current_tracker_urls 为空集合 → mark_removed 空集合保护跳过 → 已被远端移除的旧行驻留可命中（实测对拍：修复前 old.example 恒命中、修复后按权威空集软删）。修复：mark_removed_trackers_batch 增 keyword-only allow_empty 逃生口（默认 False 空集合保护不变），legacy 尾部仅在「reported 非空且 valid 为空」时开启；远程无条目仍跳过（回读缺失 ≠ 全部失效）。混合回报/纯污染/空回报三场景行为测试落 tests/api/test_legacy_sync_tracker_removal.py。
+- **测试与守卫**：净增 5 用例（mapper 超长边界 256/257、legacy 三场景、候选同源）+ 迁移超长跳过 t9 断言与源码守卫 allow_empty 断言扩入既有用例；既有 173 定向全绿。
+- **门禁**：官方口径 black --check app/ 336 免改、flake8 app/ 净、mypy 335 文件 0 错；改动测试文件 black/flake8 净（test_tracker_mapper.py:14 F401 为 HEAD 既存基线非本批引入）；./init.sh 通过；全量 pytest **5990 passed 75 skipped 0 failed**（基线 5985+5）。
+- **观察项（未改）**：torrents_async 主链路 mark_removed_trackers_async_batch 与单种子路径存在同款空集合跳过（全过滤回报时旧行驻留）——生产走 canonical coordinator 且 103 行存量父种子全 dr=1 不受影响，主链路改动影响面大，留独立决策；roadmap 四处行号/描述已实测同步（torrent_crud.md/api/core/infra README，顺带修 a1c865e 批漏更的 background_task_manager :27→:28）；constraints/database-migration.md head 链 c8b7 描述补超长守卫注记。

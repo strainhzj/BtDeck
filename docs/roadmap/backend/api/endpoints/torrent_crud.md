@@ -86,7 +86,7 @@ downloader = next((item for item in cached_downloaders if item.downloader_id == 
 | L180 | `create_torrents_batch` | async def（路由） | `POST /add-batch` 提交异步批量添加（装饰器 L179） |
 | L300 | `get_torrent` | def（路由） | `GET /torrents/{info_id}/{downloader_id}/{downloader_name}` 按主键查（装饰器 L299） |
 | L325 | `get_torrents` | def（路由） | `GET /getList` 通用条件查询（含 Tracker 主域名、错误单种、同内容、活动快照筛选；装饰器 L324） |
-| L452 | `get_tracker_domains` | def（路由） | `GET /tracker-domains` 返回定时 Tracker 同步采集的主机域名（60s TTL 缓存；装饰器 L451） |
+| L454 | `get_tracker_domains` | def（路由） | `GET /tracker-domains` 返回定时 Tracker 同步采集的主机域名（60s TTL 缓存；装饰器 L453） |
 
 > 2026-09-05 起 `create_torrent` 的主体（原嵌套 write_temp_file / read_file_data / read_file_data_qb / write_audit_log_async 与双类型分支/轮询/落库）原样抽取至 `app/services/torrent_add_service.py`（`TorrentAddService.add_torrent`），端点仅做 Form 解析与结果映射。批量添加的逐文件处理主体位于 `app/services/torrent_batch_add_service.py`（`process_torrent_batch_job`）。
 
@@ -255,7 +255,7 @@ def get_tracker_domains(
 ```
 
 - **定位**：`torrent_crud.py:452`
-- **职责**：读取 `TrackerInfo` 中仍有效的 `tracker_url/tracker_host`（L467），复用 `extract_domains_from_trackers()` 提取 URL hostname，去重排序后返回 `CommonResponse.data`。
+- **职责**：读取 `TrackerInfo` 中仍有效的 `tracker_host`（L473，治理批后候选域名与命中面同源——仅从 tracker_host 提取，host 为 NULL/'Unknown'/超长的不可命中行不再进入候选），复用 `extract_domains_from_trackers()` 提取 hostname 去端口，去重排序后返回 `CommonResponse.data`。
 - **性能决策**：✨2026-09-10 起（mobile-ux-fixes）加 60s 进程内 TTL 缓存（`_TRACKER_DOMAINS_CACHE_TTL_S` L441 / `_tracker_domains_cache` L442 / 测试钩子 `reset_tracker_domains_cache` L445；uvicorn 单 Worker 无跨进程一致性问题，新域名最多延迟一个 TTL 出现）。此前实测 30475 条 Tracker 记录提取 90 个域名耗时 231-262ms，移动端每次挂载/展开筛选都拉、多客户端并发会放大扫描成本，故加缓存。
 
 ---

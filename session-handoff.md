@@ -1,6 +1,13 @@
-## 2026-11-30（二）交接：部署收口——a1c865e 已上线（域筛选 986→45.6ms 实测），103 行污染存量清零，生产健康
+## 2026-11-30（四）交接：tracker 域筛选 review 修复批（本地全绿未提交，未部署）
 
-- **生产状态**：a1c865e=origin/dev（2026-11-30 下午收口，image-only swap、compose 零触碰）；锚点 backup-pre-a1c865e（=cf0daf1 双镜像），回滚需评估 alembic c8b7a6d5e4f3 单向门。七项验证全过（gitSha 匹配、三容器 healthy、alembicHead=c8b7a6d5e4f3、ERROR=0/DataError=0/quarantined=0）。迁移实录：b8c9 幂等跳过 80ms；c8b7a6d5 回填 **311 行**（127.0.0.1:5556 形态也被提取，比预期彻底）→ NULL host 全表清零。**域筛选实测 45.6/47.8ms（vs 986ms，~21×）**；plan 形态注意点：tracker 侧驱动（33k 行过滤命中 2245→Nested Loop→torrent_info 索引）非 feed 索引驱动，行级成本已由删臂收窄、量化达标，登记知悉。
+- **状态**：dev@8860965 工作区新增修复批（tracker_mapper / torrent_sync / torrent_crud / 迁移 c8b7a6d5e4f3 文件内守卫 + 测试/守卫扩展 + roadmap 四处实测同步 + constraints 头链注记）。来源=用户要求的治理批到位性审查：常规路径无回归确认（后端定向 378+前端 174 绿；四写端点模拟回读落库即可筛）+ 三边界缺陷修复，详见 progress.md 2026-11-30（四）。门禁：官方口径 black/flake8/mypy 净；全量 pytest **5990 passed 75 skipped 0 failed**（基线 5985+5）；./init.sh 过。
+- **三修复一句话**：①extract_tracker_host 中央限宽 256（超长归 'Unknown'）+ 迁移超长跳过——堵 PG 重放 22001 回滚阻断升级（257 字符 authority 本地实测复现）；②tracker-domains 候选仅从 tracker_host 提取——候选与命中面同源，host NULL/'Unknown' 不可命中行不再进下拉；③legacy 同步全过滤回报时经 allow_empty 逃生口做权威空集对账——僵尸行不驻留，默认空集合保护不变（空回报仍跳过）。
+- **部署要点**：下次部署无需额外动作——迁移 revision 未变（生产已应用 c8b7），文件内守卫仅影响未来重放；其余为纯代码行为修复随镜像上线。部署后验证点：tracker-domains 候选无「选中恒空」项；启动窗日志 ERROR/DataError/quarantined 均为 0。
+- **遗留**：①Git 提交/推送待用户指令；②torrents_async 主链路同款空集合跳过（全过滤回报旧行驻留）留独立决策（生产 canonical coordinator 路径 + 103 行父种子全 dr=1 不受影响）；③既有待用户项不变（UI 手动加 tracker 验收 host 落库/多域名复合索引观测/远端双 tar 清理）。
+
+## 2026-11-30（二）交接：部署收口——生产=8860965=origin/dev（a1c865e 功能 + docs-only 对齐重部署），域筛选 45.6/47.8ms 实测，103 行污染存量清零
+
+- **生产状态**：**8860965**=origin/dev（2026-11-30 晚 docs-only 重部署对齐；功能基线=a1c865e，image-only swap、compose 零触碰）；锚点链 backup-pre-8860965（=a1c865e）→backup-pre-a1c865e（=cf0daf1），回滚需评估 alembic c8b7a6d5e4f3 单向门。七项验证全过（gitSha 匹配、三容器 healthy、alembicHead=c8b7a6d5e4f3、ERROR=0/DataError=0/quarantined=0）。迁移实录：a1c865e 轮 b8c9 幂等跳过 80ms；c8b7a6d5 回填 **311 行**（127.0.0.1:5556 形态也被提取，比预期彻底）→ NULL host 全表清零。**域筛选实测 45.6/47.8ms（vs 986ms，~21×）；清理 103 行后复测单域 47.0ms 持平、三域 84.6ms（复合索引暂不需要）、真实分页形态仅 5.4ms（feed 索引驱动，用户体感路径最快）**；plan 形态注意点：tracker 侧驱动非 feed 索引驱动，行级成本已由删臂收窄、量化达标，登记知悉。
 - **dict-repr 103 行全链闭环**：根因=132aad6 前同步把 qB 内 Tracker repr 读入（host='Unknown'）；探针实证已冻结（update 最晚=守卫部署日 09-25）、父种子 103/103 dr=1（种子删除不联动 tracker 行→mark_removed 永不触达）、零复活通道（restore 两版均死代码）。代码侧唯一漏守卫写点 legacy sync_add_tracker qb 分支已补（a1c865e，仅应急回退开关可达）+ 源码守卫。运维清理：dry-run 断言（103/parent_active=0）→UPDATE dr=1 rowcount=103→终态 dr=0 Unknown/NULL/empty host 全部=0，活跃行 32667→32564 精确 -103。
 - **门禁**：全量 pytest 5985 passed 75 skipped 0 failed；官方口径 black/flake8/mypy 净（tests/ 全树 67/95 为口径外既存基线，官方口径=app/）。tracker_like deprecated:true 双标注生效；advanced_search tracker_url contains 按 P0 关闭（12 模板仅 3 引用/usage=1，索引路线 R3 已证伪，用量增长再议两段式改写）。
 - **待用户**：①UI 手动加 tracker 顺手验收 host 落库非 NULL（自动化已覆盖）；②多域名多选复合索引转观测清单（R3 教训：先 EXPLAIN 实证 planner 买账再建）；③远端 /mnt/cache/appdata/docker/btdeck/ 双 tar 手动清理。
