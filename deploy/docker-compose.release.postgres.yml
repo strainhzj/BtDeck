@@ -20,6 +20,11 @@ services:
   postgres:
     image: ${BTDECK_POSTGRES_IMAGE:-postgres:16-alpine}
     container_name: btdeck-postgres
+    # 性能修复批 2026-11-29：生产实测深分页排序 2.1万行×1382B 溢盘
+    # （默认 work_mem=4MB）；16MB 在 512MiB 容器限额内消除常见排序溢盘。
+    # 与已执行的 ALTER SYSTEM（postgresql.auto.conf）双保险：
+    # 两者同值，卷重建后由 command 恢复声明式配置。
+    command: ["postgres", "-c", "work_mem=16MB"]
     environment:
       - POSTGRES_USER=${DB_USER:-btdeck}
       - POSTGRES_PASSWORD=${DB_PASSWORD:?需要在 .env 设置 DB_PASSWORD}
