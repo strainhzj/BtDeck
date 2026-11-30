@@ -608,6 +608,81 @@ class TestFilters:
         assert matched["https://tracker.a.example.com/announce"] == "tracker.a.example.com"
         assert matched["https://tracker.b.example.com:2710/announce"] == "tracker.b.example.com"
 
+    def test_tracker_domain_url_fallback_retired_null_host_not_matched(self, client, db_session):
+        """治理批语义收窄 canary（2026-11-30）：URL 回退六条件退场后，NULL host 行
+        即使 tracker_url 命中域名也不再出现在域筛选结果。
+
+        背景：生产实证 URL 臂烧 ~95% 求值耗时只服务 15 行 NULL-host 脏数据；
+        写端点已补 tracker_host + 迁移 c8b7a6d5e4f3 存量回填后 NULL host 不应
+        再存在——本用例锁定新语义，防止无意回退。"""
+        torrent = make_torrent(
+            db_session,
+            info_id="null-host-canary",
+            downloader_id="dl-a",
+            downloader_name="A",
+            hash_="h-null-host",
+            name="null-host-canary",
+            size=1024,
+        )
+        now = datetime(2026, 1, 1, 12, 0, 0)
+        dirty_url = "https://tracker.example.com/announce"
+        db_session.add(
+            TrackerInfo(
+                tracker_id="trk-null-host",
+                torrent_info_id=torrent.info_id,
+                tracker_name="dirty",
+                tracker_url=dirty_url,
+                tracker_host=None,
+                create_time=now,
+                create_by="tester",
+                update_time=now,
+                update_by="tester",
+                dr=0,
+            )
+        )
+        db_session.commit()
+
+        response = client.get(URL, params={"tracker_domain": "tracker.example.com"})
+        body = response.json()
+
+        assert body["code"] == "200"
+        assert body["data"]["total"] == 0, "NULL host 行不应经 URL 回退命中（治理批语义）"
+        assert _info_ids(body) == set()
+
+    def test_tracker_domain_with_port_still_matches_after_governance(self, client, db_session):
+        """治理批保留 host 两条件：netloc 带端口形态仍经 "D:端口" 前缀命中。"""
+        torrent = make_torrent(
+            db_session,
+            info_id="port-host-governed",
+            downloader_id="dl-a",
+            downloader_name="A",
+            hash_="h-port-governed",
+            name="port-host-governed",
+            size=1024,
+        )
+        now = datetime(2026, 1, 1, 12, 0, 0)
+        db_session.add(
+            TrackerInfo(
+                tracker_id="trk-port-governed",
+                torrent_info_id=torrent.info_id,
+                tracker_name="port",
+                tracker_url="https://tracker.example.com:8443/announce?key=1",
+                tracker_host="tracker.example.com:8443",
+                create_time=now,
+                create_by="tester",
+                update_time=now,
+                update_by="tester",
+                dr=0,
+            )
+        )
+        db_session.commit()
+
+        response = client.get(URL, params={"tracker_domain": "tracker.example.com"})
+        body = response.json()
+
+        assert body["code"] == "200"
+        assert _info_ids(body) == {"port-host-governed"}
+
     def test_tracker_domain_without_filter_omits_matched_marks(self, client, db_session):
         """未启用 tracker_domain 筛选时 → 所有 tracker 行 matched_domain 均为 None。"""
         self._make_multi_tracker_torrent(db_session)

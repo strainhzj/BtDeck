@@ -32,28 +32,19 @@ def tracker_row_matches_domains(
 ) -> Optional[str]:
     """判断单个 tracker 行是否命中域名筛选，返回命中的域名（无命中返回 None）。
 
-    与 ``get_torrent_infos`` 内 SQL 侧的 8 个域名匹配条件一一对应（均按小写、
-    字面量比较；SQL 侧 like 已加 autoescape，``_``/``%`` 均为字面量），两侧
-    口径必须同步修改并由回归测试保证一致。
+    与 ``get_torrent_infos`` 内 SQL 侧的 host 两条件（等值 / "D:端口" 前缀）
+    一一对应（均按小写、字面量比较）。2026-11-30 治理批：URL 子串回退六判定
+    随 SQL 侧同步退场（写端点已补 tracker_host + 存量回填后无 NULL host，
+    无剩余命中面）；两侧口径必须同步修改并由回归测试保证一致。
     """
     if not domains:
         return None
     host_lower = (tracker_host or "").lower()
-    url_lower = (tracker_url or "").lower()
     for domain in domains:
         domain_lower = (domain or "").lower()
         if not domain_lower:
             continue
-        if (
-            host_lower == domain_lower
-            or host_lower.startswith(f"{domain_lower}:")
-            or url_lower == domain_lower
-            or url_lower.startswith(f"{domain_lower}/")
-            or url_lower.startswith(f"{domain_lower}:")
-            or url_lower.endswith(f"://{domain_lower}")
-            or f"://{domain_lower}/" in url_lower
-            or f"://{domain_lower}:" in url_lower
-        ):
+        if host_lower == domain_lower or host_lower.startswith(f"{domain_lower}:"):
             return domain_lower
     return None
 

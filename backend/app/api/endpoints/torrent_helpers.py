@@ -195,24 +195,21 @@ def get_torrent_infos(
                 cq = cq.filter(false())
             else:
                 domain_conditions = []
-                lowered_url = func.lower(TrackerInfo.tracker_url)
                 lowered_host = func.lower(TrackerInfo.tracker_host)
                 for domain in requested_domains:
-                    # tracker_host 由同步任务保存为 netloc（可能带端口）；URL 作为
-                    # 旧数据/手动写入数据的回退，均只匹配 URL 的主机部分。like 绑定
-                    # escape 使域名中的 _/% 按字面量匹配；Python 侧同口径谓词见
-                    # tracker_row_matches_domains。
+                    # tracker_host 由同步/手动添加路径保存为 netloc（可能带端口）。
+                    # 2026-11-30 治理批：URL 子串回退六条件退场——生产实证
+                    # （R3 验证 bench + P2 探针）它们消耗 ~95% 求值耗时（长 URL
+                    # 逐行 LIKE）却只服务 15 行 NULL-host 脏数据；写端点已补
+                    # tracker_host + 存量回填迁移后，NULL/Unknown host 不再存在，
+                    # URL 臂无剩余命中面。host 臂保持现网语义：等值或 "D:端口"
+                    # 前缀（netloc 形态）；like 绑定 escape 使域名中的 _/% 按
+                    # 字面量匹配；Python 侧同口径谓词见 tracker_row_matches_domains。
                     escaped = _escape_like_literal(domain)
                     domain_conditions.append(
                         or_(
                             lowered_host == domain,
                             lowered_host.like(f"{escaped}:%", escape="\\"),
-                            lowered_url == domain,
-                            lowered_url.like(f"{escaped}/%", escape="\\"),
-                            lowered_url.like(f"{escaped}:%", escape="\\"),
-                            lowered_url.like(f"%://{escaped}", escape="\\"),
-                            lowered_url.like(f"%://{escaped}/%", escape="\\"),
-                            lowered_url.like(f"%://{escaped}:%", escape="\\"),
                         )
                     )
                 tracker_domain_exists = (

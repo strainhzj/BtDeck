@@ -16,7 +16,11 @@ from app.downloader.models import BtDownloaders
 from app.torrents.models import TorrentInfo as torrentInfoModel
 from app.torrents.models import TrackerInfo as trackerInfoModel
 from app.services.downloader_api_runtime import DownloadLane, call_downloader_api
-from app.core.tracker_mapper import is_valid_tracker_url, resolve_transmission_tracker_status_code
+from app.core.tracker_mapper import (
+    extract_tracker_host,
+    is_valid_tracker_url,
+    resolve_transmission_tracker_status_code,
+)
 
 # 审计日志相关导入
 from app.services.audit_service import get_audit_service, extract_audit_info_from_request
@@ -729,6 +733,7 @@ async def qb_add_torrents_tracker(db, downloader_vo, todo_tracker_list, torrent_
                 torrent_info_id=torrent_info_id,
                 tracker_name=tracker["url"],
                 tracker_url=tracker["url"],
+                tracker_host=extract_tracker_host(tracker_url),
                 last_announce_succeeded=tracker["status"],
                 last_announce_msg=tracker["msg"],
                 last_scrape_succeeded=tracker["status"],
@@ -815,11 +820,13 @@ async def tr_add_torrents_tracker(db, downloader_vo, todo_tracker_list, torrent_
             if not info_id_result:
                 continue
 
+            tr_announce_url = str(tracker_status.fields.get("announce") or "")
             tracker_info = trackerInfoModel(
                 tracker_id=str(uuid.uuid4()),
                 torrent_info_id=info_id_result[0],
                 tracker_name=tracker_status.site_name,
                 tracker_url=tracker_status.fields.get("announce"),
+                tracker_host=extract_tracker_host(tr_announce_url),
                 last_announce_succeeded=resolve_transmission_tracker_status_code(tracker_status, "announce"),
                 last_announce_msg=tracker_status.last_announce_result,
                 last_scrape_succeeded=resolve_transmission_tracker_status_code(tracker_status, "scrape"),
@@ -915,6 +922,7 @@ async def qb_change_torrents_tracker(db, downloader_vo, todo_tracker_list, torre
             torrent_info_id=torrent_info_id_value,
             tracker_name=tracker["url"],
             tracker_url=tracker["url"],
+            tracker_host=extract_tracker_host(url),
             last_announce_succeeded=tracker["status"],
             last_announce_msg=tracker["msg"],
             last_scrape_succeeded=tracker["status"],
@@ -993,11 +1001,13 @@ async def tr_change_torrents_tracker(db, downloader_vo, todo_tracker_list, torre
     torrent_info_id_value = info_id_result[0]
 
     for tracker_status in torrent_info.tracker_stats:
+        tr_announce_url = str(tracker_status.fields.get("announce") or "")
         tracker_info = trackerInfoModel(
             tracker_id=str(uuid.uuid4()),
             torrent_info_id=torrent_info_id_value,
             tracker_name=tracker_status.site_name,
             tracker_url=tracker_status.fields.get("announce"),
+            tracker_host=extract_tracker_host(tr_announce_url),
             last_announce_succeeded=resolve_transmission_tracker_status_code(tracker_status, "announce"),
             last_announce_msg=tracker_status.last_announce_result,
             last_scrape_succeeded=resolve_transmission_tracker_status_code(tracker_status, "scrape"),

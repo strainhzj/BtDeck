@@ -65,7 +65,8 @@ c8d9e0f1a2b3 → d4e5f6a7b8c9 → a7b8c9d0e1f2 → a8b9c0d1e2f3 → ff42d3402df5
 c1d2e3f4a5b6 → b3e5f7a9c1d2 → d1e2f3a4b5c6 → 053003337878 → a1f7c9e3d2b4 → 8fabba8687b0 → d4a7f1c9e2b6 → b7d8e9f0a1c2 → c9e0f1a2b3c4 → e9f0a1b2c3d4
     → a2b3c4d5e6f7(四列类型对齐真实数据：inode_id/total_size Integer→BigInteger（Linux 大存储池 inode 与字节计数超 int32）、seed_transfer_audit_log source/target_downloader_id Integer→String(36)（历史数据即下载器 UUID 文本）、task_logs.log_detail VARCHAR(2000)→Text（脚本日志可超 2000，写入侧 8000 截断）；batch recreate 双方言重建，downgrade 数据性收窄前校验、不可无损即拒绝；2026-11-10，迁移发起面 sqlite_path=None 死锁的后续 schema 契约修正)
     → d5e6f7a8b9c0(tracker_info 去重键收敛到主键：tracker_url/tracker_name 实测 930KB 超 PG btree v4 2704B 索引行上限（SQLite 无此限制）——确定性主键 tracker_id=md5(torrent_info_id|tracker_url)（应用侧 make_tracker_id 同源）回填+同对 dr=1 残留去重，4 个无界长值列普通索引与 idx_tracker_unique_url 部分唯一索引退场（upsert 冲突目标统一 ON CONFLICT (tracker_id)）；downgrade 索引重建+id 重随机化（随机 uuid 语义无损）；2026-11-15，tracker_info 导入 btree 超限生产实证)
-    → b8c9d0e1a2b3 ← 当前 HEAD(torrent_info 部分复合信息流索引 ix_torrent_info_feed (added_date DESC, info_id, downloader_id, downloader_name) WHERE dr=0 AND deleted_at IS NULL：/torrents/getList 默认路径在 PG 上每页 count+list 双全表 Seq Scan+排序，深分页溢盘；本地真 PG 基准首页 551 倍/深分页零溢盘；双方言 partial index，表存在守卫+同名已存在幂等跳过（生产 2026-11-29 已 CONCURRENTLY 预建同 DDL 索引）；downgrade 删索引；2026-11-29，PG 切换性能修复批)
+    → b8c9d0e1a2b3(torrent_info 部分复合信息流索引 ix_torrent_info_feed (added_date DESC, info_id, downloader_id, downloader_name) WHERE dr=0 AND deleted_at IS NULL：/torrents/getList 默认路径在 PG 上每页 count+list 双全表 Seq Scan+排序，深分页溢盘；本地真 PG 基准首页 551 倍/深分页零溢盘；双方言 partial index，表存在守卫+同名已存在幂等跳过（生产 2026-11-29 已 CONCURRENTLY 预建同 DDL 索引）；downgrade 删索引；2026-11-29，PG 切换性能修复批)
+    → c8b7a6d5e4f3 ← 当前 HEAD(tracker_host 存量回填 + tracker.py 四写端点补 host + 域筛选 URL 六回退条件退场：生产实证 URL 臂烧 ~95% 求值耗时只服务 15 行 NULL-host 脏数据（310 行 NULL/'Unknown' 从 tracker_url 提取 netloc 回填，Python 逐批双方言零差异、keyset 分页可重入）；写端点修复后 NULL 不再新增，回填后 URL 臂零剩余命中面，域筛选 986→~47ms（B3 host-only 实测）；downgrade 不恢复（脏数据无恢复价值）；2026-11-30，tracker 域筛选治理批)
     └─ 双语系统预设稳定身份：search_templates.preset_key（P3-2）、
        setting_templates.preset_key（P6-2）；均含按旧中文名一次性回填与
        幂等 init，downgrade 仅 drop 列与索引；
@@ -92,7 +93,7 @@ c1d2e3f4a5b6 → b3e5f7a9c1d2 → d1e2f3a4b5c6 → 053003337878 → a1f7c9e3d2b4
 ```
 
 - 单 head，无分叉
-- `alembic heads` 必须输出且只输出 `b8c9d0e1a2b3`（torrent_info 部分复合信息流索引；此前 head 链：d5e6f7a8b9c0 tracker_info 去重键收敛到主键 → a2b3c4d5e6f7 四列类型对齐真实数据 → 数据库迁移 UI 协议元数据三表：
+- `alembic heads` 必须输出且只输出 `c8b7a6d5e4f3`（tracker_host 存量回填；此前 head 链：b8c9d0e1a2b3 torrent_info 部分复合信息流索引 → d5e6f7a8b9c0 tracker_info 去重键收敛到主键 → a2b3c4d5e6f7 四列类型对齐真实数据 → 数据库迁移 UI 协议元数据三表： tracker_info 去重键收敛到主键 → a2b3c4d5e6f7 四列类型对齐真实数据 → 数据库迁移 UI 协议元数据三表：
   bt_database_identity/bt_database_migration_receipt/bt_database_migration_events
   + 存量库身份 seed，feature database-migration-ui-2026-10-28 W1-1；链尾顺序为
   RSS 五表/两列（8fabba8687b0/d4a7f1c9e2b6）→ 速度采样两表（b7d8e9f0a1c2）
