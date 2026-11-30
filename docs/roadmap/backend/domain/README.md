@@ -34,7 +34,7 @@
 
 | 关键词 | 文件 | 一句话职责 |
 |--------|------|-----------|
-| 种子 ORM torrent-model | `models.py` | ORM：`TorrentInfo`(L13，`error_reason` Text L25，`auxiliary_seed_count` Integer L28)、`TrackerInfo`(L257)、`TrackerKeywordConfig`(L315)、`TrackerMessageLog`(L401)、`TrackerReannounceConfig`(L490) |
+| 种子 ORM torrent-model | `models.py` | ORM：`TorrentInfo`(L24，含 `__table_args__` 双方言 partial index：hash 唯一 L83 + 信息流 ix_torrent_info_feed L98，`error_reason` Text L36，`auxiliary_seed_count` Integer L39)、`TrackerInfo`(L292)、`TrackerKeywordConfig`(L363)、`TrackerMessageLog`(L449)、`TrackerReannounceConfig`(L538) |
 | 审计枚举 audit-enum | `audit_enums.py` | 审计枚举：`AuditOperationType`(L11, 72 成员；✨2026-09-22 实测校准 48→53→55、✨2026-10-17 复测 72，W1/W3 MCP 两项 + MoviePilot 三项 + W5 服务密钥查看/刷新两项为历史漂移补正) + `AuditOperationResult`(L285) |
 | 审计 ORM audit-model | `audit_models.py` | ORM：`TorrentAuditLog`(L22) 种子审计日志表 |
 | 种子 VO torrent-vo | `responseVO.py` | `alias_camel`(L8) 驼峰别名 + `TorrentInfoVO`(L14)，`error_reason` L39 与 `auxiliary_seed_count` L46 自动输出为 camelCase |

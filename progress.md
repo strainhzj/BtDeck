@@ -1,3 +1,12 @@
+## 2026-11-28（续）：cf0daf1 生产部署收口（网关重启中断后续跑；首轮全绿，Fix-2 扫描负载扩大待观察）
+
+- **部署过程波折**：首次 Hermes run_945d4430 完成构建段后（双 tar 已产出且 build-info 身份验证 cf0daf1/dirty=false），网关重启丢失 run 内存态（hermes_run_status 持续 unknown + ask_hermes 409 unknown_execution）。新会话只读探查确认：生产零副作用停留 4115f9b 健康态、中断点在传输之前（无 backup-pre-cf0daf1 锚点/远端 tar 仍为 4115f9b 批旧产物/8401 无进程）→ 同会话续跑传输段（不重建）。续跑期间 ask_hermes 300s 桥接超时一次，网关实际仍在处理，按提示不重发副作用动作、同会话轮询收口。
+- **部署结果（全绿）**：传输三文件双侧 sha256 MATCH（backend 1ef4b3a8…/frontend fc888e58…/deploy 脚本 56209354…）→ 锚点 backup-pre-cf0daf1（=4115f9b）→ load 后 :latest REV 双镜像均 cf0daf108021…40 位 → remote-deploy rc=0 → 8401 关闭。验证：三容器 healthy、/health/live gitSha=cf0daf1… dirty=false、alembicHead=d5e6f7a8b9c0 不变、compose sha 字节级未动、日志 DataError/Traceback/quarantined 全 0、full_sync_state.json 未动（本批不清键）。
+- **首轮 info sync（23:15 tick）四下载器全 success**：tr scanned=4856/update=4856、tr_kpan scanned=4591/update=4591、qb scanned=804、tr_lpan scanned=215，quarantined 全 0。
+- **对账**：tr 9842/9842 **正向缺口已闭合**（部署前常规轮已补，Fix-2 上线防 activityDate=0 形态复发）；qb 818 vs 804/stale +14、tr_kpan +20、tr_lpan +3——stale 待首个 12h 全量轮由 Fix-3 反向删除对账标记（设计内）。
+- **⚠ 部署观察项（Fix-2 代价）**：tr/tr_kpan 增量轮扫描量从 ~10 涨到 4856/4591——activityDate=0 存量（辅种/从未活动种子）被安全侧保留进每轮扫描。**下一轮（23:30 tick）update 数若大幅回落则 diff 正常收敛；若每轮全量 update 则有 churn**，届时评估优化（候选：增量轮对「activityDate=0 且 DB 已有行」跳过 detail 拉取，仅对 cache 未命中的新 hash 强制扫描——insert 保证不变、存量负载回落）。另：生产新出现 qb-rush 下载器拒连（启用但不可达，用户侧新增，不阻断本批）。
+- **生产现状**：生产=cf0daf1=origin/dev；回滚锚点 backup-pre-cf0daf1（=4115f9b）。Fix-4 经用户拍板不做。
+
 ## 2026-11-28：添加种子 size=0 占位 + TR 增量漏新增 + 全量无删除对账——三缺陷修复（本地全绿，未提交）
 
 - **诊断与验证**（生产 MCP 取证 + 三轮 Hermes 只读取证 + 本地 17 项代码级复现全过）：
@@ -9073,3 +9082,29 @@ task .6「桌面双模式对齐」窗口链路全矩阵实测通过并置 done�
 - **测试适配**：column_types roundtrip/refusal 降级目标显式 e9f0（-1 现落在 tracker 批）；governance/count_activation 夹具改确定性 id（迁移后形态）；新迁移回归 4 例（回填/去重/长值无损/未配对保留/索引退场/重放/降级重建+重随机化）。
 - **验证**：services/core/api 全量 3778 绿（唯一失败=dev 既有 autoincrement 组合 flake，无本批改动复现确认）；black/flake8/mypy 净。
 - **生产路径**：部署后用户放弃 failed attempt（35b37138，有背书可正常放弃）→ 重置目标库（旧索引残留在目标库，必须 DROP/CREATE）→ 重新发起（29 表已验证导入秒级，全程预计数分钟）。
+
+## 2026-11-29：组件设计沉淀入个人资产库 ~/ui-assets（非代码资产批次）
+
+- **用户拍板五项**：全套三 Phase、12 组件原清单、框架无关设计描述 + Vue2 示例、token 转 OKLCH、一次全量沉淀。
+- **交付**：`presets/btdeck-console/DESIGN.md`（翡翠绿管理控制台五节预设）+ INDEX 行；patterns 三类 12 篇（navigation 3 / data-display 4 / forms 5，worker 子代理实读源码提炼，细节经抽查核验）；`tokens/emerald-admin.css`（三主题 OKLCH，--btdeck-* 前缀）。
+- **落库通道**：容器内 ~/ui-assets 只读 → 经 Hermes/pi 桥（5.45:8765）在宿主机执行 apply（git 根提交 6e76c0a，30 files/1392 行含库内既有文件基线），容器内只读 git 独立核验通过。
+- 暂存区 ui-assets-capture-20261129/ 已清理；BtDeck 仓库代码零改动。
+- **追加**：应用户要求，`ui-vault.sh init btdeck-console` 将 DESIGN.md 复制到仓库根目录（untracked，待随下批代码提交）。
+
+## 2026-11-29（二）：PG 切换性能修复批——种子列表信息流索引 + 统计盲区刷新 + work_mem（诊断→验证→修复闭环）
+
+- **问题**：用户反馈切换 PostgreSQL 后种子列表查询变慢。诊断方法三路：SQLAlchemy do_orm_execute 捕获应用真实语句按 PG 方言编译（证明 EXPLAIN 同一性）、生产两轮只读 EXPLAIN ANALYZE（经 Hermes，数字逐毫秒可复现）、本地 pgserver PG16.2 基准（2.4 万行合成数据）。确证根因：/torrents/getList 默认排序无索引支撑（torrent_info 16 索引无 added_date），每页 count+list 双全表 Seq Scan（11.6ms+12.9ms），深分页 OFFSET 5000 因 work_mem=4MB 溢盘 39-44ms；搜索 translate+前导通配 243ms；tracker 域筛选 EXISTS 994ms（瓶颈 tracker_info 全表逐行 8 条件求值）；四表统计从未 ANALYZE；容器 1 核/512MiB。
+- **验证轮修正项**：torrent_info 16 索引（非 17 全单列）；本地基准 count 不自动受益索引（生产因 visibility map 完好反而走了 Index Only Scan——本地/生产 planner 选择不同，两个数据点都记录）；speed_sample 统计过时 900 倍（reltuples 68470 vs n_live_tup 75，ANALYZE 后实为 80050 活行）。
+- **生产运维批（经 Hermes，用户授权）**：ANALYZE 五表（统计盲区清零）+ ALTER SYSTEM work_mem=16MB（reload 即时生效+持久）+ CREATE INDEX CONCURRENTLY ix_torrent_info_feed（与仓库迁移逐字同 DDL）。效果：首页 12.9→0.233ms（55×）、深分页 39-44→4.36ms（10×，溢盘消失）、count 11.6→3.74ms（3×）。tracker 域筛选 1012ms 持平——确证需独立批次（tracker_host/tracker_url 规范化列或 pg_trgm GIN，涉及 CREATE EXTENSION 基线兼容设计）。
+- **仓库代码批**：app/torrents/models.py __table_args__ 双方言 partial index（ix_torrent_info_feed，sqlite_where/postgresql_where 同式）；迁移 b8c9d0e1a2b3（down=d5e6f7a8b9c0；表存在守卫+同名已存在幂等跳过——生产已预建不冲突；downgrade 删索引）；tests/core/test_db_migration.py EXPECTED_HEAD 同步 + 新增 test_upgrade_creates_feed_partial_index_and_plan_hits_it（索引存在+WHERE 子句+SQLite EXPLAIN QUERY PLAN 命中且无 ORDER BY 临时 b-tree）；docs/constraints/database-migration.md 链尾双处 head 声明；deploy/docker-compose.release.postgres.yml postgres service command 声明 work_mem=16MB（与 ALTER SYSTEM 双保险）；roadmap 行号实测同步（domain/README 五类 ORM 行号 + architecture.md 496→538）。
+- **验证**：双方言 DDL 编译逐字一致；迁移链 SQLite 空库 upgrade head 全链绿（表数 45 断言不受影响）；tests/core 729 绿、tests/models 17 绿、torrent api 64 绿、后端全量 5977 passed 75 skipped（6m50s）；black/flake8/mypy 净；./init.sh 通过。
+- **未做与原因**：①tracker 域/关键字筛选优化（994ms 慢路径）与②pg_trgm 名称搜索加速——均涉及 CREATE EXTENSION pg_trgm 的基线兼容与 squash create_all 顺序设计，独立批次评估；③TEMP 表 unnest 改造、reports 聚合下推——低频路径暂缓。
+- **部署**：代码批待提交（按仓库纪律等用户指示）；生产即时缓解已由运维批生效，部署后迁移幂等跳过不会重复建索引。
+- **验收轮（对抗审查 + 真 PG 复演，同日）**：独立 reviewer 静态审查判 **FAIL**，抓出 1 Critical + 2 Warning，均为实施时真实遗漏——
+  - **C1**（必修）：`tests/pg_integration/test_pg_smoke.py::test_real_incremental_upgrade_commits_and_downgrade_floor` 用固定步数 `downgrade -1` 断言第二次落 `a2b3c4d5e6f7`，新增 head 后实际落 `d5e6f7a8b9c0`——该用例只在真实 PG CI 跑，本地 75 skipped 掩盖。修：改显式 revision 目标 `for target in ("d5e6…","a2b3…","e9f0…","c9e0…")`，根治"每加 head 改数字"的脆弱写法。本地 pgserver PG16.2 复跑该用例绿。
+  - **W1**：迁移守卫 `except Exception: return set()` 把反射异常当"索引不存在"→ 会 CREATE 撞同名索引报 already exists 阻断启动（SQLite 实测确证）。修：反射失败保守按「存在」跳过（误判存在仅不重建，误判不存在阻断启动）；downgrade 保守走 drop 路径让真问题暴露而非静默漂移。
+  - **W2**：排序断言只匹配 `TEMP B-TREE FOR ORDER BY` 完整子串，漏检 `RIGHT PART OF ORDER BY` 部分排序。修：按行扫 `TEMP B-TREE` 与 `ORDER BY` 共现；并新增 300 行有数据用例（空表 planner 不稳定）——partial 标志=1、软删/回收站 100 行被排除、第一页为最新 20 活跃行、零排序。
+  - 文档遗漏：infra/README 两处旧 head + revision 数 40→41 补齐。W3（design-mockups 批外 untracked 示例 JS 时序错）非本批范围，记档不动。
+  - **真 PG 部署复演**（新写 /tmp/verify/deploy_rehearsal.py，经 pg_baseline 真实入口）：路径 A 存量 PG（基线 d5e6 + CONCURRENTLY 预建 → upgrade head）索引 oid 不变=未重建、indisvalid、二次重启幂等；路径 B 全新首启（create_all head=b8c9）产物与迁移 DDL 逐字一致。两条均 Index Scan 命中。
+  - **对照基线**：git worktree 干净 HEAD 跑 pg_integration 两个失败项（trust 认证 / 无 ICU collation）同样失败——确证环境性、与本批无关。
+  - **终态**：全量 5978 passed 75 skipped **0 failed**（+1 新用例）；治理四组全绿；black/flake8/mypy 净；compose yaml 仅覆盖 CMD 未动 ENTRYPOINT；./init.sh 25 项 ✓。

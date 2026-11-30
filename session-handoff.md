@@ -1,5 +1,14 @@
-## 2026-11-28 交接（未提交）：添加 size=0 占位 + TR 增量漏新增 + 全量无删除对账——三缺陷修复批
+## 2026-11-29（二）交接：PG 切换性能修复批——生产运维批已生效，仓库代码批本地全绿待提交
 
+- **状态**：生产即时缓解已生效（运维批经 Hermes：ANALYZE 五表 + ALTER SYSTEM work_mem=16MB + CREATE INDEX CONCURRENTLY ix_torrent_info_feed，实测首页 12.9→0.233ms / 深分页 44→4.36ms / count 11.6→3.74ms）；仓库代码批**已通过对抗验收**本地全绿**未提交**（12 文件：models.py 双方言 partial index + 迁移 b8c9d0e1a2b3 幂等（反射异常保守按存在）+ EXPECTED_HEAD/constraints/infra roadmap 链尾 + compose work_mem + PG CI 降级测试改显式 revision 目标 + 300 行有数据计划用例）。验收抓出并修复 1 Critical（PG CI 固定步数断言随 head 漂移）+ 2 Warning；真 PG16.2 复演两条部署路径全过（存量预建幂等/首启 create_all 一致）。后端全量 5978 passed 75 skipped 0 failed、black/flake8/mypy 净、./init.sh 过。详细记录见 progress.md 2026-11-29（二）条目。
+- **部署要点**：下次部署无需额外动作——迁移幂等跳过已预建同名索引；SQLite 模式存量库启动时自动建索引（瞬间完成）。compose 新增 postgres command work_mem=16MB，与 ALTER SYSTEM 双保险同值。
+- **待办**：①Git 提交/推送待用户指令；②tracker 域/关键字筛选 994ms 慢路径（独立批次：规范化列或 pg_trgm GIN，涉及 CREATE EXTENSION 与 squash create_all 顺序设计）；③pg_trgm 名称搜索加速（同批评估）；④TEMP 表 unnest 改造与 reports 聚合下推（低频暂缓）。
+- **方法学（复用）**：①SQLAlchemy do_orm_execute 事件可捕获应用构造的语句并按任意方言重编译——验证「EXPLAIN 的 SQL 与应用发出的一致」无需连库；②生产索引手工预建 + 迁移幂等（同名已存在跳过）可把「修复生效」与「发版」解耦；③本地 pgserver 与生产 planner 对同一索引的 count 选择可以不同（visibility map/heap 大小差异）——基准结论需两边都测再下结论；④子代理沙箱写权限与主会话不一致（/srv/workspaces/perf-verify 主会话可写、子代理只读）——跨代理工件先确认写权限。
+
+## 2026-11-28 交接（已部署）：三缺陷修复批 cf0daf1 上线，Fix-2 扫描负载扩大待观察
+
+- **状态**：生产=cf0daf1=origin/dev（2026-11-28 23:25 收口），回滚锚点 backup-pre-cf0daf1（=4115f9b）。首轮 info sync 四下载器全 success/quarantined=0；tr 正向缺口已闭合（9842/9842）；stale（qb 14/tr_kpan 20/tr_lpan 3）待首个 12h 全量轮由 Fix-3 标记。部署过程波折与全部记录见 progress.md 2026-11-28 两条目。
+- **⚠ 部署观察项**：tr/tr_kpan 增量轮扫描量 ~10→4856/4591（activityDate=0 存量被 Fix-2 安全侧保留进每轮扫描）——下轮 update 数大幅回落则收敛，否则评估优化（候选：增量轮对「activityDate=0 且 DB 已有行」跳过 detail，仅 cache 未命中新 hash 强制扫描）。另：生产新出现 qb-rush 下载器拒连（用户侧新增，不阻断）。Fix-4 经拍板不做。
 - **状态**：本地全绿未提交（生产=4115f9b）。诊断（生产 MCP + 三轮 Hermes 只读取证 + 本地 17 项复现）→ 用户确认方案 → Fix-1/2/3 实施 + 新增 24 测试，全量 pytest 5976 绿（基线 5952+24）。详细记录见 progress.md 2026-11-28 条目。
 - **本批内容**：①Fix-1 添加轮询等 size 就绪（torrent_add_helpers.py `_vo_size_ready` + 耗尽后按最后命中 VO 占位落库 + `_apply_vo_refresh` 同口径防刷坏）——qB 新增种子瞬时态 size/added_on 异常字段→_safe_int→0 的占位缺陷；②Fix-2 `_coerce_activity_ts` 非正值（含 0）返 None（安全侧当活跃）+ 两过滤点日志降噪（数值 0 形态静默）——TR activityDate=0 新增种子被 12h 窗口漏 INSERT（RPC 存量 4846 同类）；③Fix-3 `_diff_and_mark_full_sync_removed`（DB 有效行−下载器全集→标 dr=1）挂三个全量调用点（qb full_snapshot_taken / tr full 未走窗口过滤形态含首次与清键回补 / info-only cycle_complete 非窗口过滤；预算截断轮不 diff）——镜像反向 stale 缺口（qb 13/tr_kpan 19/tr_lpan 3）。防御两道：空集跳过/超半跳过。
 - **方法学（复用）**：①qB 新增种子瞬时态返回异常实例字段是库行为（缺 key→ValueError 实例），_safe_int 吞掉归 0——落库前必须判定 size 就绪；②TR activityDate=0 是新添加未启动种子的常态形态，参与阈值比较会静默漏扫，非正值守同 None；③窗口过滤轮 base 非全集不可做反向删除 diff（会误标未处理部分为已删）；④源码守卫模式（inspect.getsource 断言）用于调用点防回退；⑤全量对账用 Hermes「DB hash 集导出 vs 下载器 RPC 全集」可比出双向缺口（正向漏新增/反向 stale）。

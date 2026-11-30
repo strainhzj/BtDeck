@@ -121,7 +121,7 @@ APScheduler job（注册）
          └─ app/services/reannounce_service.py  (259 行, API 与定时任务共用)
               ├─ 按下载器分批汇报（适配 qB/Transmission）
               ├─ app/core/reannounce_config_operations.py:1-348  CRUD + 域名匹配
-              └─ app/models/  tracker_reannounce_config 表（ORM 在 torrents/models.py:496）
+              └─ app/models/  tracker_reannounce_config 表（ORM 在 torrents/models.py:538）
 ```
 
 ## 链 5：孤儿文件扫描与清理

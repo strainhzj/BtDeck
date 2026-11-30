@@ -3,7 +3,7 @@
   "current_dev_version": "v1.0.6",
   "release_version": "1.0.7",
   "release_note": "产品版本唯一输入为 release/release-config.json（candidate.product_version，当前 1.0.7，发布流程进行中）：backend/app/version.py、frontend/package.json、feature_list.release_version、deploy/btdeck.iss、deploy/build-linux.sh 必须一致，由 scripts/release/generate_build_info.py --check-versions 与 backend/tests/release/ 强制。历史发布 v1.0.6（2026-09-21）。本文件中的 v1.0.x id 仅作里程碑追踪，不代表对外发布号。",
-  "last_updated": "2026-11-26",
+  "last_updated": "2026-11-29",
   "merge_note": "由 backend/feature_list.json 与 frontend/feature_list.json 合并而来（2026-06-18）。task 的 scope 由 file 字段前缀隐含：app/=backend, src/=frontend, 无单一文件或跨端=fullstack。",
   "verification": {
     "date": "2026-08-16",
@@ -8055,6 +8055,45 @@
             "frontend/tests/unit/mobile-dashboard.spec.ts"
           ],
           "evidence": "全量 Jest 155 套 2155 例全绿（2146+9 新防线对平：默认 slot 渲染/空串 clickable 契约/clickable 行 emit/速度双列渲染/KPI 三卡点击穿透/健康行穿透/traffic 失败不阻塞首屏/回前台补刷）；typecheck 净；改动文件 eslint 0；lint 全量 281=基线净增 0；build 成功（746a0c1cc3ddb456）。改名面另含 dashboard 域其余 11 组件+index.vue+screen.vue 的 icon=→name= 机械替换。"
+        }
+      ]
+    },
+    {
+      "id": "pg-perf-fix-2026-11",
+      "name": "PG 切换性能修复批（种子列表信息流索引 + 统计盲区刷新 + work_mem，诊断两轮生产实证+本地真 PG 基准）",
+      "description": "用户反馈切换 PostgreSQL 后种子列表查询变慢。诊断（两轮生产只读 EXPLAIN + SQLAlchemy 语句捕获同一性验证 + 本地 pgserver PG16 基准）确证根因：/torrents/getList 默认路径（dr=0 AND deleted_at IS NULL + ORDER BY added_date DESC, info_id, downloader_id, downloader_name）无索引支撑，每页 count+list 双全表 Seq Scan（count 11.6ms/首页 12.9ms），深分页 OFFSET 5000 因 work_mem=4MB 溢盘 39-44ms，名称搜索 translate+前导通配 243ms，tracker 域筛选 EXISTS 994ms；另有 tracker_info/bt_downloaders/downloader_speed_sample/torrent_audit_log 四表统计从未 ANALYZE、容器 1核/512MiB 上限。修复分两批：生产运维批（ANALYZE 五表 + ALTER SYSTEM work_mem=16MB + CONCURRENTLY 预建 ix_torrent_info_feed）与仓库代码批（双方言 partial index 模型声明 + 幂等迁移 b8c9d0e1a2b3 + compose work_mem 声明 + 迁移治理链同步）。",
+      "status": "done",
+      "branch": "dev",
+      "plan_file": "",
+      "tasks": [
+        {
+          "id": "pg-perf.1",
+          "name": "生产运维批：ANALYZE 盲区表 + work_mem + 预建信息流索引（经 Hermes）",
+          "description": "ANALYZE tracker_info/bt_downloaders/downloader_speed_sample/torrent_audit_log/torrent_info；ALTER SYSTEM SET work_mem=16MB + pg_reload_conf；CREATE INDEX CONCURRENTLY ix_torrent_info_feed ON torrent_info (added_date DESC, info_id, downloader_id, downloader_name) WHERE dr=0 AND deleted_at IS NULL。",
+          "status": "done",
+          "scope": "backend",
+          "files": [],
+          "evidence": "Hermes 交付报告（2026-11-29）：统计刷新后 tracker_info n_live_tup 0→33219、speed_sample 实际 80050 活行；SHOW work_mem=16MB 已持久；首页 12.9→0.233ms（55×，Index Scan 零排序）、深分页 39-44→4.36ms（10×，溢盘消失）、count 11.6→3.74ms（3×，Index Only Scan Heap Fetches=0）；tracker 域筛选 1012ms 持平（瓶颈在 tracker_info 全表逐行求值，需独立批次 pg_trgm/规范化列）"
+        },
+        {
+          "id": "pg-perf.2",
+          "name": "仓库代码批：ix_torrent_info_feed 双方言声明 + 幂等迁移 + compose 声明 + 治理链同步",
+          "description": "模型 __table_args__ 增双方言 partial index（sqlite_where/postgresql_where 同式）；alembic 迁移 b8c9d0e1a2b3（down=d5e6f7a8b9c0，表存在守卫+同名已存在幂等跳过，兼容生产已预建）；tests EXPECTED_HEAD 与 docs/constraints/database-migration.md 链尾同步；deploy compose postgres service 声明 work_mem=16MB；roadmap 行号实测同步。",
+          "status": "done",
+          "scope": "backend",
+          "files": [
+            "backend/app/torrents/models.py",
+            "backend/alembic/versions/b8c9d0e1a2b3_add_torrent_info_feed_partial_index.py",
+            "backend/tests/core/test_db_migration.py",
+            "backend/docs/constraints/database-migration.md",
+            "deploy/docker-compose.release.postgres.yml",
+            "docs/roadmap/backend/domain/README.md",
+            "docs/roadmap/perspectives/architecture.md",
+            "backend/tests/pg_integration/test_pg_smoke.py",
+            "docs/roadmap/backend/infra/README.md",
+            "docs/roadmap/backend/README.md"
+          ],
+          "evidence": "双方言 DDL 编译逐字一致（CREATE INDEX ... (added_date DESC, info_id, downloader_id, downloader_name) WHERE dr=0 AND deleted_at IS NULL）；迁移链 SQLite 全量 upgrade head 8 例绿（含新 test_upgrade_creates_feed_partial_index_and_plan_hits_it：索引存在+WHERE 子句+EXPLAIN QUERY PLAN 命中且无 TEMP B-TREE FOR ORDER BY）；tests/models 17 绿；tests/core 全量 729 绿；后端全量 5977 passed 75 skipped；black/flake8/mypy 净；./init.sh 通过 ‖ 验收加固（对抗审查 reviewer 实证）：C1 PG CI 降级测试固定步数断言随新 head 漂移（第二次 -1 落 d5e6 非 a2b3）→ 改显式 revision 目标，真 PG16.2 本地复跑 test_real_incremental_upgrade_commits_and_downgrade_floor 绿；W1 反射异常吞掉返空集会致 CREATE 撞同名索引阻断启动（SQLite 实测 already exists）→ 改为保守按「存在」跳过、downgrade 走 drop 路径暴露真问题；W2 排序断言只匹配完整子串漏检 RIGHT PART OF ORDER BY → 按行扫 TEMP B-TREE+ORDER BY 共现，并新增 300 行有数据场景用例（partial 标志/软删回收站排除/第一页语义/零排序）；infra/README 两处旧 head + revision 数 40→41 同步。真 PG 部署复演两条路径全过：路径 A（基线 d5e6+CONCURRENTLY 预建→upgrade head）索引 oid 不变未重建/有效/二次重启幂等；路径 B（首启 create_all head=b8c9）产物与迁移 DDL 逐字一致。pg_integration 54 passed（2 失败为干净 HEAD 基线同样失败的环境性项：trust 认证/无 ICU）；全量 5978 passed 75 skipped 0 failed；治理四组（db_migration 32/alembic_dialect_guard 3/architecture_constraints 23/architecture 46）全绿；compose yaml 解析正确仅覆盖 CMD。"
         }
       ]
     }
