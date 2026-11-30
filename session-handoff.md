@@ -1,9 +1,9 @@
-## 2026-11-30（四）交接：tracker 域筛选 review 修复批（本地全绿未提交，未部署）
+## 2026-11-30（四）交接：tracker 域筛选 review 修复批（已提交推送 dad26e0/eeb8cb5，未部署）
 
 - **状态**：dev@8860965 工作区新增修复批（tracker_mapper / torrent_sync / torrent_crud / 迁移 c8b7a6d5e4f3 文件内守卫 + 测试/守卫扩展 + roadmap 四处实测同步 + constraints 头链注记）。来源=用户要求的治理批到位性审查：常规路径无回归确认（后端定向 378+前端 174 绿；四写端点模拟回读落库即可筛）+ 三边界缺陷修复，详见 progress.md 2026-11-30（四）。门禁：官方口径 black/flake8/mypy 净；全量 pytest **5990 passed 75 skipped 0 failed**（基线 5985+5）；./init.sh 过。
 - **三修复一句话**：①extract_tracker_host 中央限宽 256（超长归 'Unknown'）+ 迁移超长跳过——堵 PG 重放 22001 回滚阻断升级（257 字符 authority 本地实测复现）；②tracker-domains 候选仅从 tracker_host 提取——候选与命中面同源，host NULL/'Unknown' 不可命中行不再进下拉；③legacy 同步全过滤回报时经 allow_empty 逃生口做权威空集对账——僵尸行不驻留，默认空集合保护不变（空回报仍跳过）。
 - **部署要点**：下次部署无需额外动作——迁移 revision 未变（生产已应用 c8b7），文件内守卫仅影响未来重放；其余为纯代码行为修复随镜像上线。部署后验证点：tracker-domains 候选无「选中恒空」项；启动窗日志 ERROR/DataError/quarantined 均为 0。
-- **遗留**：①Git 提交/推送待用户指令；②torrents_async 主链路同款空集合跳过（全过滤回报旧行驻留）留独立决策（生产 canonical coordinator 路径 + 103 行父种子全 dr=1 不受影响）；③既有待用户项不变（UI 手动加 tracker 验收 host 落库/多域名复合索引观测/远端双 tar 清理）。
+- **遗留**：①部署随下次用户指令（迁移 revision 未变，部署无额外动作）；②torrents_async 主链路同款空集合跳过（全过滤回报旧行驻留）留独立决策（生产 canonical coordinator 路径 + 103 行父种子全 dr=1 不受影响）；③既有待用户项不变（UI 手动加 tracker 验收 host 落库/多域名复合索引观测/远端双 tar 清理）。
 
 ## 2026-11-30（二）交接：部署收口——生产=8860965=origin/dev（a1c865e 功能 + docs-only 对齐重部署），域筛选 45.6/47.8ms 实测，103 行污染存量清零
 
