@@ -15,6 +15,7 @@
 
 import os
 import sqlite3
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -68,7 +69,7 @@ def _clean_database_path_env():
 #         downgrade 受限：receipt/events 存在行时拒绝)
 #       → a2b3c4d5e6f7(四列类型对齐真实数据 batch recreate：inode_id/total_size BigInteger、
 #         seed_transfer downloader_id String(36)、task_logs.log_detail Text；downgrade 数据性收窄拒绝)
-EXPECTED_HEAD = "d5e6f7a8b9c0"
+EXPECTED_HEAD = "b8c9d0e1a2b3"
 PREV_HEAD = "e6d8a20c41f3"
 PRESET_KEY_PREV = "c1d2e3f4a5b6"
 ORPHAN_BACKGROUND_PREV = "4c1d8e7a2b90"
@@ -1001,6 +1002,127 @@ class TestRatioColumnMigration:
         idx_sql = _index_sql(db_path, "idx_torrent_hash_unique")
         assert idx_sql, "idx_torrent_hash_unique 索引应存在"
         assert "dr = 0" in idx_sql or "dr=0" in idx_sql, f"partial unique index 丢失 WHERE 子句，实际 SQL: {idx_sql}"
+
+    def test_upgrade_creates_feed_partial_index_and_plan_hits_it(self, tmp_path):
+        """种子列表信息流部分复合索引（b8c9d0e1a2b3）应存在且被默认列表查询命中。
+
+        PG 切换性能修复批 2026-11-29：索引精确匹配 /torrents/getList 默认路径
+        （dr=0 AND deleted_at IS NULL + ORDER BY added_date DESC + 三列兑底键）。
+        本断言双保险：①索引 DDL 含 partial WHERE；②SQLite EXPLAIN QUERY PLAN
+        命中该索引且无 ORDER BY 临时 b-tree（双方言排序消除语义的 SQLite 侧对拍）。
+        """
+        db_path = str(tmp_path / "feed_idx.db")
+        cfg = _make_alembic_config(db_path)
+        command.upgrade(cfg, "head")
+
+        idx_sql = _index_sql(db_path, "ix_torrent_info_feed")
+        assert idx_sql, "ix_torrent_info_feed 索引应存在"
+        low = idx_sql.lower()
+        assert "dr = 0" in low or "dr=0" in low, f"信息流索引丢失 WHERE 子句，实际 SQL: {idx_sql}"
+        assert "deleted_at is null" in low, f"信息流索引 WHERE 应含 deleted_at IS NULL，实际 SQL: {idx_sql}"
+
+        conn = sqlite3.connect(db_path)
+        try:
+            plan_rows = conn.execute(
+                "EXPLAIN QUERY PLAN SELECT * FROM torrent_info "
+                "WHERE dr = 0 AND deleted_at IS NULL "
+                "ORDER BY added_date DESC, info_id ASC, downloader_id ASC, downloader_name ASC "
+                "LIMIT 20 OFFSET 0"
+            ).fetchall()
+            plan_text = " ".join(str(row) for row in plan_rows)
+            assert "ix_torrent_info_feed" in plan_text, f"默认列表查询应命中信息流索引，实际计划: {plan_text}"
+            # 排序消除断言按行扫 description：任何 TEMP B-TREE 与 ORDER BY 共现即失败
+            # （含「RIGHT PART OF ORDER BY」部分排序形态——只匹配完整子串会漏检
+            # 索引仅覆盖排序前缀的情况；2026-11-29 验收加固）。
+            for row in plan_rows:
+                detail = str(row[-1]).upper()
+                assert not (
+                    "TEMP B-TREE" in detail and "ORDER BY" in detail
+                ), f"命中索引后不应残留排序，实际计划: {plan_text}"
+        finally:
+            conn.close()
+
+    def test_feed_index_plan_stable_with_data_and_skips_soft_deleted(self, tmp_path):
+        """有数据场景下信息流索引仍被命中且不排序；部分索引 WHERE 排除软删/回收站行。
+
+        空表上 SQLite planner 对索引选择可能不稳定，本用例灌 300 行（含 dr=1 与
+        deleted_at 非空各 50 行）后再查 EXPLAIN QUERY PLAN，同时用
+        PRAGMA index_list 验证 partial index 存在，并以查询结果验证软删行不出现。
+        """
+        db_path = str(tmp_path / "feed_idx_data.db")
+        cfg = _make_alembic_config(db_path)
+        command.upgrade(cfg, "head")
+
+        conn = sqlite3.connect(db_path)
+        try:
+            base = datetime(2026, 1, 1)
+            rows = []
+            for i in range(300):
+                dr = 1 if 100 <= i < 150 else 0
+                deleted = "2026-06-01 00:00:00" if 150 <= i < 200 else None  # 绑定参数：None→NULL
+                rows.append(
+                    (
+                        f"id-{i:04d}",
+                        "d1",
+                        "q1",
+                        f"hash{i:032d}",
+                        f"name-{i}",
+                        "/data/x",
+                        1.0,
+                        "seeding",
+                        0.0,
+                        dr,
+                        deleted,
+                        (base + timedelta(days=i)).strftime("%Y-%m-%d %H:%M:%S"),
+                        0,  # has_tracker_error NOT NULL 无 server_default（SQLite 直插需显式）
+                    )
+                )
+            placeholders = "(" + ",".join(["?"] * 13) + ")"
+            conn.executemany(
+                "INSERT INTO torrent_info (info_id, downloader_id, downloader_name, hash, name, save_path, "
+                "size, status, progress, dr, deleted_at, added_date, has_tracker_error) VALUES " + placeholders,
+                rows,
+            )
+            conn.commit()
+
+            # 行数断言：partial index 的 WHERE 恰好排除 dr=1（50 行）与 deleted_at 非空（50 行）
+            active = conn.execute("SELECT count(*) FROM torrent_info WHERE dr = 0 AND deleted_at IS NULL").fetchone()[0]
+            assert active == 200, f"活跃行应为 200，实际 {active}"
+
+            # 部分索引存在且过滤条件正确（PRAGMA index_list 的 partial 标志=1）
+            idx_rows = conn.execute("PRAGMA index_list(torrent_info)").fetchall()
+            feed = [r for r in idx_rows if r[1] == "ix_torrent_info_feed"]
+            assert feed, f"PRAGMA index_list 应列出 ix_torrent_info_feed: {idx_rows}"
+            assert feed[0][4] == 1, f"应为 partial index（partial 标志=1），实际: {feed[0]}"
+
+            plan_rows = conn.execute(
+                "EXPLAIN QUERY PLAN SELECT * FROM torrent_info "
+                "WHERE dr = 0 AND deleted_at IS NULL "
+                "ORDER BY added_date DESC, info_id ASC, downloader_id ASC, downloader_name ASC "
+                "LIMIT 20 OFFSET 0"
+            ).fetchall()
+            plan_text = " ".join(str(row) for row in plan_rows)
+            assert "ix_torrent_info_feed" in plan_text, f"有数据时应命中信息流索引，实际计划: {plan_text}"
+            for row in plan_rows:
+                detail = str(row[-1]).upper()
+                assert not (
+                    "TEMP B-TREE" in detail and "ORDER BY" in detail
+                ), f"有数据时命中索引后不应残留排序，实际计划: {plan_text}"
+
+            # 语义断言：默认列表第一页是 added_date 最新的 20 条活跃行，不含软删/回收站
+            first_page = conn.execute(
+                "SELECT info_id FROM torrent_info WHERE dr = 0 AND deleted_at IS NULL "
+                "ORDER BY added_date DESC, info_id ASC, downloader_id ASC, downloader_name ASC LIMIT 20"
+            ).fetchall()
+            assert len(first_page) == 20
+            ids = {r[0] for r in first_page}
+            assert all(
+                not ("id-0100" <= i <= "id-0149") and not ("id-0150" <= i <= "id-0199") for i in ids
+            ), f"第一页混入软删/回收站行: {sorted(ids)}"
+            # 最新 added_date 行（i=250..299 为活跃行）应在第一页
+            assert "id-0299" in ids, f"added_date 最新的活跃行应在第一页: {sorted(ids)}"
+        finally:
+            conn.close()
 
     def test_downgrade_restores_string_type(self, tmp_path):
         """upgrade head → downgrade 一级 → 列类型回到 String（VARCHAR）。"""

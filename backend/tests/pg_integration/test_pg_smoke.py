@@ -619,17 +619,14 @@ def test_real_incremental_upgrade_commits_and_downgrade_floor(fresh_pg_db, tmp_p
         command.downgrade(cfg, "-1")
         with engine.connect() as conn:
             assert pg_baseline.read_pg_alembic_version(conn) == current_head()
-        # 地板=PG_MINIMUM_REVISION c9e0：逐级退到地板允许，越地板拒绝
-        # （链：acceptance_probe → d5e6f7a8b9c0 → a2b3c4d5e6f7 → e9f0 → c9e0 地板）
-        command.downgrade(cfg, "-1")
-        with engine.connect() as conn:
-            assert pg_baseline.read_pg_alembic_version(conn) == "a2b3c4d5e6f7"
-        command.downgrade(cfg, "-1")
-        with engine.connect() as conn:
-            assert pg_baseline.read_pg_alembic_version(conn) == "e9f0a1b2c3d4"
-        command.downgrade(cfg, "-1")
-        with engine.connect() as conn:
-            assert pg_baseline.read_pg_alembic_version(conn) == "c9e0f1a2b3c4"
+        # 地板=PG_MINIMUM_REVISION c9e0：逐级退到地板允许，越地板拒绝。
+        # 显式 revision 目标而非固定步数（2026-11-29 PG 性能批新增 b8c9d0e1a2b3 后
+        # 步数断言必漂移——每加一个 head 就要改一次数字是脆弱写法）。
+        # 链：acceptance_probe → b8c9d0e1a2b3 → d5e6f7a8b9c0 → a2b3c4d5e6f7 → e9f0 → c9e0 地板
+        for target in ("d5e6f7a8b9c0", "a2b3c4d5e6f7", "e9f0a1b2c3d4", "c9e0f1a2b3c4"):
+            command.downgrade(cfg, target)
+            with engine.connect() as conn:
+                assert pg_baseline.read_pg_alembic_version(conn) == target
         for target in ("-1", "base", "b7d8e9f0a1c2"):
             with pytest.raises(RuntimeError, match="禁止降级"):
                 command.downgrade(cfg, target)

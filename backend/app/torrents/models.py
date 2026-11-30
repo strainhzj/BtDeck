@@ -12,6 +12,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    and_,
 )  # v1.0.8：DATETIME→DateTime（大写 DATETIME 在 PG 渲染为字面类型，SQLite 渲染两者同为 DATETIME 零变化）
 from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
@@ -85,6 +86,23 @@ class TorrentInfo(Base):
             unique=True,
             sqlite_where=dr == 0,
             postgresql_where=dr == 0,
+        ),
+        # 种子列表信息流部分复合索引（PG 切换性能修复批 2026-11-29）：
+        # 精确匹配 /torrents/getList 默认路径的过滤+排序——
+        # WHERE dr=0 AND deleted_at IS NULL + ORDER BY added_date DESC, info_id,
+        # downloader_id, downloader_name（含分页稳定兑底键），把每页 count+list
+        # 双全表 Seq Scan+排序变为有序部分索引扫描（生产实证基线：count 11.6ms
+        # / 首页 12.9ms / 深分页 OFFSET 5000 溢盘 39-44ms；本地真 PG 基准
+        # 首页 551 倍、深分页零排序零溢盘）。双方言 partial index：SQLite 3.8+
+        # 支持 DESC 索引列，查询计划对拍见 tests/core/test_db_migration.py。
+        Index(
+            "ix_torrent_info_feed",
+            added_date.desc(),
+            "info_id",
+            "downloader_id",
+            "downloader_name",
+            sqlite_where=and_(dr == 0, deleted_at.is_(None)),
+            postgresql_where=and_(dr == 0, deleted_at.is_(None)),
         ),
         # 双方言中立形式（v1.0.8 任务1.3）：SQLite typeof() 守卫（防 TEXT 残留，
         # 见迁移 8f4c2d1a9b7e）仅保留在迁移链中——SQLite 生产 schema 由链负责；
