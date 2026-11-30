@@ -8132,6 +8132,19 @@
             "backend/docs/constraints/database-migration.md"
           ],
           "evidence": "既有域筛选/MCP 375 用例全绿（端口/多选/字面量/ANY/matched 标记语义不变）；新增 4 用例：NULL host 语义收窄 canary（治理后不命中）、带端口治理后命中守卫、源码守卫（inspect.getsource 防写端点回退）、回填迁移 3 场景（8 形态数据/重入/干净库）；后端全量 5984 passed 75 skipped 0 failed；black/flake8/mypy 净；./init.sh 25✓"
+        },
+        {
+          "id": "tracker-gov.3",
+          "name": "部署收口：dict-repr 根因定位与清理 + legacy 回退守卫 + a1c865e 部署验证",
+          "description": "103 行 dict-repr 存量根因闭环（历史 qB Tracker repr 经 132aad6 前同步读入；已冻结、父种子全 dr=1 孤儿态、零复活通道）；唯一漏守卫写点（legacy 应急回退 qb 分支）补 is_valid_tracker_url + 源码守卫；tracker_like 标注 deprecated；a1c865e 部署生产并完成迁移回填/域筛选性能/守卫四专项验证；103 行经 dry-run 断言后软删 dr=1。",
+          "status": "done",
+          "scope": "backend",
+          "files": [
+            "backend/app/api/endpoints/torrent_sync.py",
+            "backend/app/api/endpoints/torrent_crud.py",
+            "backend/tests/architecture/test_tracker_write_host_guard.py"
+          ],
+          "evidence": "根因探针（生产只读）：103/103 dict-repr 形态、update_time 最晚=09-25 02:40（守卫部署日，冻结坐实）、父种子 103/103 dr=1（_mark_qb_removed_torrents 不联动 tracker 行→mark_removed 永不触达）、单一下载器 dabb1e6f；restore 两版零调用死代码=零复活通道。代码 a1c865e：legacy sync_add_tracker qb 分支补守卫（仅 SYNC_CANONICAL_COORDINATOR_ENABLED=False 应急回退可达）+ test_legacy_sync_add_tracker_filters_polluted_urls + tracker_like deprecated=True（前端零运行时调用复核；两段式 LIKE 扫描非 EXISTS 行级）。门禁：全量 pytest 5985 passed 75 skipped 0 failed（基线 5984+1）；官方口径 black --check app/ 336 免改+flake8 app/ exit 0+mypy 净（tests/ 全树 67/95 为口径外既存基线，改动文件三项全净）。部署（Hermes image-only swap）：双 tar sha256 2c98362f…/4c2edc44… 双侧 MATCH；七项验证全过（gitSha=a1c865e、alembicHead=c8b7a6d5e4f3、ERROR=0）；b8c9 幂等跳过 80ms；c8b7a6d5 回填 311 行（127.0.0.1:5556 形态也被提取）→NULL host 全表清零；域筛选 EXPLAIN ANALYZE 45.6/47.8ms vs 986ms（~21×；plan=tracker 侧驱动形态登记知悉）；tracker_like openapi deprecated:true 双标注生效。锚点 backup-pre-a1c865e（=cf0daf1）。运维清理：dry-run 断言（candidates=103/parent_active=0）→UPDATE dr=1 rowcount=103→终态 dr=0 Unknown/NULL/empty host 全部=0，活跃行 32667→32564 精确 -103。遗留：写端点 host 落库为用户 UI 顺手验收项；多域名复合索引转观测清单；advanced_search tracker_url contains P0 关闭（12 模板仅 3 引用/usage=1）。"
         }
       ]
     }
