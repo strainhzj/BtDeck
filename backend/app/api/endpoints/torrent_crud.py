@@ -333,7 +333,11 @@ def get_torrents(
     completed_date_max: Optional[str] = Query(None, description="完成时间最大值"),
     tags_like: Optional[str] = Query(None, description="标签模糊查询"),
     category_like: Optional[str] = Query(None, description="分类模糊查询"),
-    tracker_like: Optional[str] = Query(None, description="tracker地址模糊查询"),
+    tracker_like: Optional[str] = Query(
+        None,
+        description="tracker地址模糊查询（deprecated：前端零调用面，仅保留 API 兼容；后续版本移除）",
+        deprecated=True,
+    ),
     tracker_domain: Optional[str] = Query(
         None,
         description="Tracker主域名筛选（支持多选，逗号分隔；例如 tracker.example.com）",

@@ -22,6 +22,7 @@ from app.core.torrent_status_mapper import TorrentStatusMapper
 from app.api.endpoints.torrents_async import _tr_datetime_naive_local
 from app.core.tracker_mapper import (
     extract_tracker_host,
+    is_valid_tracker_url,
     resolve_transmission_tracker_status_code,
 )
 from app.core.background_task_manager import task_manager
@@ -648,6 +649,11 @@ def sync_add_tracker(db, downloader_type, mode, torrent_info, torrent_info_id):
                 continue
             url = str(url)
             if "DHT" in url or "PeX" in url or "LSD" in url:
+                continue
+            if not is_valid_tracker_url(url):
+                # 历史污染条目（Tracker repr 被当作 URL 写回 qB 5.0+）：拦截入库。
+                # 与 torrents_async 采集循环守卫对齐（132aad6 遗漏本应急回退分支，
+                # 2026-11-30 tracker 域筛选治理批收口）。
                 continue
             current_tracker_urls.add(url)
             tracker_rows.append(

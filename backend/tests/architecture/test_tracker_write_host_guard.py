@@ -11,7 +11,7 @@ TrackerInfo 时曾省略 tracker_host → 落库 NULL。生产实证（P2 探针
 
 import inspect
 
-from app.api.endpoints import tracker
+from app.api.endpoints import torrent_sync, tracker
 
 _GUARDED_FUNCTIONS = (
     "qb_add_torrents_tracker",
@@ -30,3 +30,21 @@ def test_tracker_write_endpoints_fill_tracker_host():
         assert "tracker_host=extract_tracker_host(" in src, (
             f"{name} 未写 tracker_host（NULL 口子回退——域筛选 URL 臂已退场，" "NULL host 行将永久不可被域名筛选命中）"
         )
+
+
+def test_legacy_sync_add_tracker_filters_polluted_urls():
+    """legacy 应急回退同步路径的 qb 分支必须拦截污染 URL。
+
+    背景：torrent_sync.sync_add_tracker 是主链路收编（
+    SYNC_CANONICAL_COORDINATOR_ENABLED=True）后的应急回退实现；132aad6
+    污染根修只守卫了 torrents_async 采集循环与 tracker.py 读回入库，
+    遗漏本分支——若回退开关被翻转，qB 内存量 Tracker repr 条目会重新
+    入库（tracker_host='Unknown'，域筛选不可命中）。生产 103 行冻结
+    存量即该形态历史入留（2026-11-30 探针实证）。守卫断言守卫调用
+    存在而非值来源（构造器省略形态 grep 不可见先例）。
+    """
+    src = inspect.getsource(torrent_sync.sync_add_tracker)
+    assert "is_valid_tracker_url(" in src, (
+        "sync_add_tracker 缺少 is_valid_tracker_url 守卫（应急回退路径"
+        "可重新引入 Tracker repr 污染行，tracker_host='Unknown'）"
+    )
