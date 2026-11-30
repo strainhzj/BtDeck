@@ -86,6 +86,16 @@ class TestExtractTrackerHost:
         result = extract_tracker_host(12345)
         assert result == "Unknown"
 
+    def test_超长netloc返回Unknown(self):
+        """netloc 超过 tracker_host 列宽（256）时返回 'Unknown'（PG varchar 越界防护）
+
+        背景：硬写超长 host 会使 PostgreSQL 22001 并回滚所在事务
+        （2026-11-30 tracker 域筛选 review 发现），SQLite 不报错但行不可靠。"""
+        long_host = "a" * 250 + ".com"  # 254 字符主机名
+        assert extract_tracker_host(f"https://{long_host}:44/announce") == "Unknown"  # netloc=257
+        # 恰好 256 的 netloc 正常放行
+        assert extract_tracker_host(f"https://{long_host}:4/announce") == f"{long_host}:4"
+
 
 # ============================================================
 # Test map_qbittorrent_tracker_status
@@ -98,11 +108,11 @@ class TestMapQbittorrentTrackerStatus:
     @pytest.mark.parametrize(
         "status, expected",
         [
-            (0, TrackerStatus.DISABLED),       # 已禁用
-            (1, TrackerStatus.NOT_CONTACTED),   # 未联系
-            (2, TrackerStatus.WORKING),          # 工作中
-            (3, TrackerStatus.FAILED),           # 工作失败
-            (4, TrackerStatus.NOT_CONTACTED),    # 超时 → 未联系
+            (0, TrackerStatus.DISABLED),  # 已禁用
+            (1, TrackerStatus.NOT_CONTACTED),  # 未联系
+            (2, TrackerStatus.WORKING),  # 工作中
+            (3, TrackerStatus.FAILED),  # 工作失败
+            (4, TrackerStatus.NOT_CONTACTED),  # 超时 → 未联系
         ],
     )
     def test_所有状态值映射(self, status, expected):
@@ -128,10 +138,10 @@ class TestMapTransmissionTrackerStatus:
         [
             (0, TrackerStatus.NOT_CONTACTED),  # 未联系
             (1, TrackerStatus.NOT_CONTACTED),  # 发送中 → 未联系
-            (2, TrackerStatus.WORKING),        # 工作中
-            (3, TrackerStatus.FAILED),         # 工作失败
+            (2, TrackerStatus.WORKING),  # 工作中
+            (3, TrackerStatus.FAILED),  # 工作失败
             (4, TrackerStatus.NOT_CONTACTED),  # 超时 → 未联系
-            (5, TrackerStatus.DISABLED),       # 已清除 → 已禁用
+            (5, TrackerStatus.DISABLED),  # 已清除 → 已禁用
         ],
     )
     def test_所有状态值映射(self, status, expected):

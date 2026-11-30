@@ -48,3 +48,6 @@ def test_legacy_sync_add_tracker_filters_polluted_urls():
         "sync_add_tracker 缺少 is_valid_tracker_url 守卫（应急回退路径"
         "可重新引入 Tracker repr 污染行，tracker_host='Unknown'）"
     )
+    # 全部回报被守卫过滤时必须以 allow_empty 逃生口做移除对账（防不可命中的
+    # 僵尸行驻留，2026-11-30 review 修复批）；空集合保护默认值不得移除。
+    assert "allow_empty=" in src, "sync_add_tracker 缺少 allow_empty 逃生口（全过滤回报无法清理旧 tracker 行）"

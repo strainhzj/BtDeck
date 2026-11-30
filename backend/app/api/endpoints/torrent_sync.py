@@ -632,6 +632,7 @@ def sync_add_tracker(db, downloader_type, mode, torrent_info, torrent_info_id):
     """
     current_time = datetime.now()
     current_tracker_urls = set()
+    reported_tracker_urls: set = set()
     tracker_rows = []
 
     # 使用统一的枚举类方法进行类型判断（旧实现直接构造会因非 0/1 值抛
@@ -650,6 +651,7 @@ def sync_add_tracker(db, downloader_type, mode, torrent_info, torrent_info_id):
             url = str(url)
             if "DHT" in url or "PeX" in url or "LSD" in url:
                 continue
+            reported_tracker_urls.add(url)
             if not is_valid_tracker_url(url):
                 # 历史污染条目（Tracker repr 被当作 URL 写回 qB 5.0+）：拦截入库。
                 # 与 torrents_async 采集循环守卫对齐（132aad6 遗漏本应急回退分支，
@@ -766,7 +768,13 @@ def sync_add_tracker(db, downloader_type, mode, torrent_info, torrent_info_id):
         db.execute(stmt)
 
     if mode == "update":
-        mark_removed_trackers_batch(db, torrent_info_id, current_tracker_urls, current_time)
+        # qB 回报了 tracker 条目但全部被 URL 守卫过滤（5.0+ Tracker repr 污染形态）
+        # 时，不能套用空集合保护：以「有效集合」为权威做移除对账，库内旧行
+        # （含污染行与已被远端移除的行）按 mark_removed 语义软删，避免不可命中
+        # 的僵尸行驻留筛选面（2026-11-30 review 发现）。远程无任何条目时仍保持
+        # 空集合保护（回读缺失 ≠ 全部失效）。
+        all_filtered = bool(reported_tracker_urls) and not current_tracker_urls
+        mark_removed_trackers_batch(db, torrent_info_id, current_tracker_urls, current_time, allow_empty=all_filtered)
 
 
 def qb_add_torrents(db, downloaders, app=None):
@@ -1094,9 +1102,15 @@ def restore_deleted_tracker(
     return False
 
 
-def mark_removed_trackers_batch(db, torrent_info_id, current_tracker_urls, current_time):
+def mark_removed_trackers_batch(db, torrent_info_id, current_tracker_urls, current_time, *, allow_empty: bool = False):
     """
     Batch mark removed trackers using a single UPDATE.
+
+    Args:
+        allow_empty: 空集合逃生口（默认 False 保持空集合保护）。调用方确认
+            「远程确有 tracker 条目、但全部被 URL 守卫过滤」时置 True，
+            空集合按权威空集处理（软删该种子全部活跃行）。回读缺失
+            （远程无条目/参数异常）不得开启，否则会误删全部旧行。
     """
     try:
         if not torrent_info_id or not isinstance(torrent_info_id, str):
@@ -1106,8 +1120,10 @@ def mark_removed_trackers_batch(db, torrent_info_id, current_tracker_urls, curre
             logger.error(f"Invalid current_time type: {type(current_time)}")
             return
         if not current_tracker_urls:
-            logger.warning("current_tracker_urls is empty, skip mark-removed trackers")
-            return
+            if not allow_empty:
+                logger.warning("current_tracker_urls is empty, skip mark-removed trackers")
+                return
+            logger.info("current_tracker_urls is empty with allow_empty=True, mark all active trackers removed")
 
         result = db.execute(
             update(trackerInfoModel)

@@ -466,8 +466,12 @@ def get_tracker_domains(
             data=cached,
         )
     try:
-        tracker_rows = db.query(TrackerInfo.tracker_url, TrackerInfo.tracker_host).filter(TrackerInfo.dr == 0).all()
-        tracker_values = [value for row in tracker_rows for value in (row.tracker_url, row.tracker_host) if value]
+        # 2026-11-30 治理批后域筛选只按 tracker_host 两条件命中，候选域名必须
+        # 与命中面同源：仅从 tracker_host 提取。此前并取 tracker_url 会把
+        # host 为 NULL/'Unknown'/超长的不可命中行（无 scheme 旧数据、dict-repr
+        # 污染行）也列进下拉，选中后查询结果恒为空。
+        tracker_rows = db.query(TrackerInfo.tracker_host).filter(TrackerInfo.dr == 0).all()
+        tracker_values = [row.tracker_host for row in tracker_rows if row.tracker_host]
         domains = sorted(set(extract_domains_from_trackers(tracker_values)))
         _tracker_domains_cache["domains"] = domains
         _tracker_domains_cache["at"] = time.monotonic()

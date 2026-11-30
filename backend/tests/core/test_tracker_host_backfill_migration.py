@@ -40,6 +40,8 @@ def _seed_dirty_trackers(db_path: str) -> None:
                 ("t7", "info-7", "n7", "https://d.example/announce", None, 1),
                 # 已有真实 host → 不动
                 ("t8", "info-8", "n8", "https://e.example/announce", "keep.example", 0),
+                # 超长 netloc（> VARCHAR(256)）→ 跳过回填保持 NULL（防 PG 重放 22001 回滚）
+                ("t9", "info-9", "n9", f"https://{'a' * 250}.com:44/announce", None, 0),
             ],
         )
         conn.commit()
@@ -70,6 +72,7 @@ class TestTrackerHostBackfillMigration:
         assert hosts["t6"] is None, "无 scheme URL 提不出 netloc 应保持 NULL"
         assert hosts["t7"] == "d.example", "软删行同样回填"
         assert hosts["t8"] == "keep.example", "已有真实 host 不动"
+        assert hosts["t9"] is None, "超长 netloc 行应跳过回填保持 NULL"
 
     def test_backfill_idempotent_on_repeated_upgrade(self, tmp_path):
         """版本已在 head 后重复 upgrade（应用二次重启形态）不改写数据。"""

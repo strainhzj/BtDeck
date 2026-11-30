@@ -22,6 +22,12 @@ Create Date: 2026-11-30
   分批 2000 行提交，可重入（重复执行幂等：已回填行不再满足 WHERE 条件）。
 - upgrade 幂等：无待回填行时直接完成。downgrade：不恢复（脏数据无恢复价值，
   与历史数据修复迁移先例一致——原始值本为 NULL/占位）。
+
+2026-11-30 review 修复批：netloc 超过 tracker_host VARCHAR(256) 的行跳过回填
+保持原值——此前形态会使 PostgreSQL 重放 upgrade 时 22001 回滚整个事务
+（实测 257 字符 authority 即触发，阻断启动）。生产已应用（311 行全部可写、
+无超长形态），本守卫只影响未来重放；被跳过行与 NULL/'Unknown' 行同为
+不可命中语义。
 """
 
 import logging
@@ -40,6 +46,7 @@ logger = logging.getLogger("alembic.runtime.migration")
 _BATCH_SIZE = 2000
 _TARGET_TABLE = "tracker_info"
 _PLACEHOLDER_HOSTS = ("unknown", "")  # lower 后比较；NULL 单独处理
+_HOST_COLUMN_WIDTH = 256  # 对齐 tracker_info.tracker_host String(256)
 
 
 def _extract_netloc(tracker_url: str) -> str:
@@ -57,6 +64,7 @@ def upgrade() -> None:
         return
 
     total = 0
+    skipped_overlong = 0
     last_id = ""
     while True:
         rows = bind.execute(
@@ -75,8 +83,14 @@ def upgrade() -> None:
             if not tracker_url:
                 continue  # 无 URL 可推，保持原值（keyset 分页保证不重取）
             netloc = _extract_netloc(str(tracker_url))
-            if netloc:
-                updates.append({"tid": tracker_id, "host": netloc})
+            if not netloc:
+                continue
+            if len(netloc) > _HOST_COLUMN_WIDTH:
+                # 超长 netloc 硬写会使 PostgreSQL 22001 并回滚整个 upgrade；
+                # 跳过回填保持原值（与 NULL/'Unknown' 同为不可命中语义）。
+                skipped_overlong += 1
+                continue
+            updates.append({"tid": tracker_id, "host": netloc})
         if updates:
             bind.execute(
                 sa.text(
@@ -88,7 +102,7 @@ def upgrade() -> None:
         total += len(updates)
         if len(rows) < _BATCH_SIZE:
             break
-    logger.info("tracker_host 回填完成：%d 行", total)
+    logger.info("tracker_host 回填完成：%d 行（超长跳过 %d 行）", total, skipped_overlong)
 
 
 def downgrade() -> None:

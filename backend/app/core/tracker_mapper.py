@@ -26,6 +26,11 @@ logger = logging.getLogger(__name__)
 # 合法 tracker URL scheme 白名单（qBittorrent/Transmission 实际可用的 tracker 协议）
 VALID_TRACKER_URL_SCHEMES = frozenset({"http", "https", "udp", "ws", "wss"})
 
+# tracker_info.tracker_host 列宽（String(256)）。超长 netloc（超长域名等形态）
+# 写库会在 PostgreSQL 触发 22001 并回滚所在事务（2026-11-30 tracker 域筛选
+# review 发现），SQLite 不报错但行不可靠——统一在提取点收敛为占位。
+TRACKER_HOST_MAX_LENGTH = 256
+
 
 def is_valid_tracker_url(tracker_url: str) -> bool:
     """校验 tracker URL 是否为合法协议 URL。
@@ -74,7 +79,13 @@ def extract_tracker_host(tracker_url: str) -> str:
             return "Unknown"
 
         parsed = urlparse(tracker_url)
-        return parsed.netloc or parsed.hostname or "Unknown"
+        host = parsed.netloc or parsed.hostname or "Unknown"
+        if len(host) > TRACKER_HOST_MAX_LENGTH:
+            # 超长形态硬写 tracker_info.tracker_host 会使 PostgreSQL 22001 并
+            # 回滚所在事务（手动写端点整次 commit 失败；迁移重放整库回滚）；
+            # 与解析失败一致按占位处理（该行不可被域名筛选命中）。
+            return "Unknown"
+        return host
     except Exception:
         return "Unknown"
 

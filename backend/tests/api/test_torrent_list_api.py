@@ -840,6 +840,49 @@ class TestFilters:
         assert refreshed.json()["data"] == ["first.example.com", "second.example.com"]
         reset_tracker_domains_cache()
 
+    def test_tracker_domains_candidates_come_from_host_only(self, client, db_session):
+        """治理批后候选域名与命中面同源（仅 tracker_host）：NULL/'Unknown' host 行不可命中，不得出现在候选。"""
+        reset_tracker_domains_cache()
+        torrent = make_torrent(
+            db_session,
+            info_id="domain-candidates",
+            downloader_id="dl-a",
+            hash_="h-domain-candidates",
+            name="domain-candidates",
+            size=1024,
+        )
+        now = datetime(2026, 1, 1, 12, 0, 0)
+        for tracker_id, tracker_url, tracker_host in [
+            ("trk-cand-legacy", "legacy.example:8443/announce", None),  # 无 scheme 旧数据：迁移不回填
+            ("trk-cand-unknown", "https://unknown-host.example/announce", "Unknown"),
+            ("trk-cand-good", "https://good.example/announce", "good.example"),
+        ]:
+            db_session.add(
+                TrackerInfo(
+                    tracker_id=tracker_id,
+                    torrent_info_id=torrent.info_id,
+                    tracker_name=tracker_url,
+                    tracker_url=tracker_url,
+                    tracker_host=tracker_host,
+                    create_time=now,
+                    create_by="tester",
+                    update_time=now,
+                    update_by="tester",
+                    dr=0,
+                )
+            )
+        db_session.commit()
+
+        response = client.get(TRACKER_DOMAINS_URL)
+        assert response.json()["data"] == ["good.example"]
+
+        # 锁定语义：不可命中行的域名选中后结果恒空（此前候选与命中面漂移的病灶）
+        legacy = client.get(URL, params={"tracker_domain": "legacy.example"})
+        assert legacy.json()["data"]["total"] == 0
+        matched = client.get(URL, params={"tracker_domain": "good.example"})
+        assert matched.json()["data"]["total"] == 1
+        reset_tracker_domains_cache()
+
     def test_single_error_filter_requires_global_content_uniqueness(self, client, db_session):
         make_torrent(
             db_session,
