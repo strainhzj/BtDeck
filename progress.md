@@ -9108,3 +9108,13 @@ task .6「桌面双模式对齐」窗口链路全矩阵实测通过并置 done�
   - **真 PG 部署复演**（新写 /tmp/verify/deploy_rehearsal.py，经 pg_baseline 真实入口）：路径 A 存量 PG（基线 d5e6 + CONCURRENTLY 预建 → upgrade head）索引 oid 不变=未重建、indisvalid、二次重启幂等；路径 B 全新首启（create_all head=b8c9）产物与迁移 DDL 逐字一致。两条均 Index Scan 命中。
   - **对照基线**：git worktree 干净 HEAD 跑 pg_integration 两个失败项（trust 认证 / 无 ICU collation）同样失败——确证环境性、与本批无关。
   - **终态**：全量 5978 passed 75 skipped **0 failed**（+1 新用例）；治理四组全绿；black/flake8/mypy 净；compose yaml 仅覆盖 CMD 未动 ENTRYPOINT；./init.sh 25 项 ✓。
+
+## 2026-11-30：R3（pg_trgm）生产 bench 证伪 → 按预授权转治理批（URL 臂退场 + 写端点补 host + 存量回填）
+
+- **R3 验证（FAIL）**：生产同实例 bench_pgtrgm 库灌两表真实数据（tracker_info 33227/torrent_info 23799），pg_trgm + lower(host) btree 表达式索引 + lower(url) trgm GIN 建齐后 **planner 零引用**——Q1 单域名 315.8→270.4ms（14% 改善来自 bitmap→index scan 形态变化，非索引收益）、Q2 五域名 903→973ms 变差、Q5 JOIN 改写 planner 仍 Seq Scan（cost 模型判嵌套循环远低于索引并集）。根因：EXISTS 半连接按种子逐个走 torrent_info_id 索引取行后**在行级求值 8 条件**，tracker 侧任何索引都移不走该求值成本。GIN 写放大 ~63µs/行（同步每周期 2.1 万行 → +1.3s）。bench 库已删，btdeck 库零污染核验（pg_trgm=0/索引数=2）。
+- **治理 v1（最小语义收窄）**：改写形态取「删 URL 六臂、保留 H1∨H2、不加新索引」——B3 生产实测 host-only 无索引已 47ms。三件套：①tracker.py 四写端点（qb/tr_add/change_torrents_tracker）补 `tracker_host=extract_tracker_host(...)`（此前构造器省略字段致 NULL host 持续新增，reviewer 静态审查抓出、我原 grep 漏检）；②迁移 c8b7a6d5e4f3 存量回填：310 NULL 行（309 个 URL 规范）从 tracker_url 提取 netloc，Python 逐批双方言零差异 + keyset 分页可重入 + urlparse 异常守卫（127.0.0.1:5556 无路径形态实测可正确提取）；③查询改写删 URL 六臂 + Python tracker_row_matches_domains 同步。
+- **生产数据两分类发现（治理采数）**：413 脏行 = 310 NULL（309 可回填；1 个 127.0.0.1:5556 也可提取）+ 103 'Unknown'（**URL 列内容是 Python dict repr**——同步链路把 Tracker 对象 str() 误写，数据质量 bug，无回填源；治理前后均不可被域名命中，行为不变，留待单独清理决策）；dr=1 的 559 行全部不可提取且软删，不纳入。
+- **语义收窄声明**：域筛选不再命中「URL 含域名但 host 不匹配」的行——生产实况此类行 = 15（全 NULL host，回填后消失）+ 0（非 NULL host 的 URL-only 救回 = 0）→ **生产命中集合行级不变**；理论边界（未来 redirect 形态 URL）不再覆盖，已登记。
+- **测试**：新增 4 用例——NULL host 语义收窄 canary（治理后 total=0）、带端口治理后命中守卫、源码守卫 test_tracker_write_host_guard（inspect.getsource 防写端点回退，4115f9b 先例）、回填迁移 3 场景（8 形态数据含软删/重入幂等/干净库 noop）；既有域筛选/MCP 375 用例全绿（现网语义面不变）。
+- **门禁**：后端全量 **5984 passed 75 skipped 0 failed**；black/flake8/mypy 净；./init.sh 25✓；EXPECTED_HEAD/constraints/roadmap（infra head+revision 42+逐 revision 表、backend/README）同步。
+- **遗留**：①103 行 dict-repr tracker_url 数据清理（独立决策）；②advanced_search 的 tracker_url contains 路径（translate 表达式）仍为顺序扫描——如需加速须另建 translate 表达式索引（与 lower() 表达式不共享，独立决策）；③部署后生产验证点：迁移回填 309 行 + 域筛选实测耗时。

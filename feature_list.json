@@ -3,7 +3,7 @@
   "current_dev_version": "v1.0.6",
   "release_version": "1.0.7",
   "release_note": "产品版本唯一输入为 release/release-config.json（candidate.product_version，当前 1.0.7，发布流程进行中）：backend/app/version.py、frontend/package.json、feature_list.release_version、deploy/btdeck.iss、deploy/build-linux.sh 必须一致，由 scripts/release/generate_build_info.py --check-versions 与 backend/tests/release/ 强制。历史发布 v1.0.6（2026-09-21）。本文件中的 v1.0.x id 仅作里程碑追踪，不代表对外发布号。",
-  "last_updated": "2026-11-29",
+  "last_updated": "2026-11-30",
   "merge_note": "由 backend/feature_list.json 与 frontend/feature_list.json 合并而来（2026-06-18）。task 的 scope 由 file 字段前缀隐含：app/=backend, src/=frontend, 无单一文件或跨端=fullstack。",
   "verification": {
     "date": "2026-08-16",
@@ -8094,6 +8094,44 @@
             "docs/roadmap/backend/README.md"
           ],
           "evidence": "双方言 DDL 编译逐字一致（CREATE INDEX ... (added_date DESC, info_id, downloader_id, downloader_name) WHERE dr=0 AND deleted_at IS NULL）；迁移链 SQLite 全量 upgrade head 8 例绿（含新 test_upgrade_creates_feed_partial_index_and_plan_hits_it：索引存在+WHERE 子句+EXPLAIN QUERY PLAN 命中且无 TEMP B-TREE FOR ORDER BY）；tests/models 17 绿；tests/core 全量 729 绿；后端全量 5977 passed 75 skipped；black/flake8/mypy 净；./init.sh 通过 ‖ 验收加固（对抗审查 reviewer 实证）：C1 PG CI 降级测试固定步数断言随新 head 漂移（第二次 -1 落 d5e6 非 a2b3）→ 改显式 revision 目标，真 PG16.2 本地复跑 test_real_incremental_upgrade_commits_and_downgrade_floor 绿；W1 反射异常吞掉返空集会致 CREATE 撞同名索引阻断启动（SQLite 实测 already exists）→ 改为保守按「存在」跳过、downgrade 走 drop 路径暴露真问题；W2 排序断言只匹配完整子串漏检 RIGHT PART OF ORDER BY → 按行扫 TEMP B-TREE+ORDER BY 共现，并新增 300 行有数据场景用例（partial 标志/软删回收站排除/第一页语义/零排序）；infra/README 两处旧 head + revision 数 40→41 同步。真 PG 部署复演两条路径全过：路径 A（基线 d5e6+CONCURRENTLY 预建→upgrade head）索引 oid 不变未重建/有效/二次重启幂等；路径 B（首启 create_all head=b8c9）产物与迁移 DDL 逐字一致。pg_integration 54 passed（2 失败为干净 HEAD 基线同样失败的环境性项：trust 认证/无 ICU）；全量 5978 passed 75 skipped 0 failed；治理四组（db_migration 32/alembic_dialect_guard 3/architecture_constraints 23/architecture 46）全绿；compose yaml 解析正确仅覆盖 CMD。"
+        }
+      ]
+    },
+    {
+      "id": "tracker-domain-filter-governance-2026-11",
+      "name": "tracker 域筛选治理批（R3 trgm 证伪→URL 回退臂退场 + 写端点补 host + 存量回填）",
+      "description": "R3（pg_trgm+双索引、SQL 零改动）经生产同实例 bench 库实证 FAIL：双索引建齐后 planner 零引用（EXISTS 半连接按种子逐个走 torrent_info_id 索引取行后在行级求值 8 条件，tracker 侧索引移不走求值成本；Q5 证明 JOIN 改写也逼不出索引路径；GIN 写放大 ~63µs/行）。按预授权转治理：①tracker.py 四写端点（qb/tr add/change_torrents_tracker）补 tracker_host=extract_tracker_host——此前构造器省略字段致 NULL host 持续新增；②迁移 c8b7a6d5e4f3 存量回填（310 NULL 行中 309 个 URL 规范可提取，urlparse 同源语义；103 个 'Unknown' 行 URL 为 Python dict repr 数据质量 bug、无回填源、治理前后均不可命中故行为不变，留待单独决策）；③域筛选删 URL 六回退条件保留 host 两条件（生产 B3 实测 host-only 47ms vs 完整 986ms），Python tracker_row_matches_domains 同步。",
+      "status": "done",
+      "branch": "dev",
+      "plan_file": "",
+      "tasks": [
+        {
+          "id": "tracker-gov.1",
+          "name": "R3 生产 bench 证伪 + 收口",
+          "description": "生产同实例 bench_pgtrgm 库灌真实数据实测：扩展+双索引建齐后 planner 零引用，判定 FAIL；bench 库删除，btdeck 库零污染核验。",
+          "status": "done",
+          "scope": "backend",
+          "files": [],
+          "evidence": "Q1 315.8→270.4ms（14% 来自 bitmap→index scan 形态变化非索引收益）；Q2 五域名 903→973ms 反而变差；Q5 JOIN 改写 planner 仍 Seq Scan；GIN 写放大 ~63µs/行（同步每周期 2.1 万行 +1.3s）；btdeck pg_trgm=0/索引数=2 核验通过"
+        },
+        {
+          "id": "tracker-gov.2",
+          "name": "写端点修复 + 查询改写 + 存量回填迁移",
+          "description": "tracker.py 四端点补 tracker_host；torrent_helpers 域筛选删 URL 六臂保留 H1∨H2；tracker_row_matches_domains Python 对拍同步；迁移 c8b7a6d5e4f3 keyset 分页 Python 逐批回填（双方言零差异）。",
+          "status": "done",
+          "scope": "backend",
+          "files": [
+            "backend/app/api/endpoints/tracker.py",
+            "backend/app/api/endpoints/torrent_helpers.py",
+            "backend/app/services/torrent_vo_conversion.py",
+            "backend/alembic/versions/c8b7a6d5e4f3_backfill_tracker_host_from_url.py",
+            "backend/tests/core/test_db_migration.py",
+            "backend/tests/api/test_torrent_list_api.py",
+            "backend/tests/architecture/test_tracker_write_host_guard.py",
+            "backend/tests/core/test_tracker_host_backfill_migration.py",
+            "backend/docs/constraints/database-migration.md"
+          ],
+          "evidence": "既有域筛选/MCP 375 用例全绿（端口/多选/字面量/ANY/matched 标记语义不变）；新增 4 用例：NULL host 语义收窄 canary（治理后不命中）、带端口治理后命中守卫、源码守卫（inspect.getsource 防写端点回退）、回填迁移 3 场景（8 形态数据/重入/干净库）；后端全量 5984 passed 75 skipped 0 failed；black/flake8/mypy 净；./init.sh 25✓"
         }
       ]
     }

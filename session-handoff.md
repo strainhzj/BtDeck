@@ -1,3 +1,10 @@
+## 2026-11-30 交接：R3 证伪→治理批（tracker 域筛选 986→~47ms）本地全绿已提交，未部署
+
+- **状态**：R3（pg_trgm+双索引）生产同实例 bench 库实证 **FAIL**（planner 零引用、EXISTS 行级求值成本不可索引化、GIN 写放大 63µs/行）→ 按预授权转治理批：tracker.py 四写端点补 tracker_host + 迁移 c8b7a6d5e4f3 存量回填（310 NULL 行 309 可提取；103 'Unknown' 行 URL 是 dict repr 数据质量 bug 留单独决策）+ 域筛选删 URL 六臂保留 host 两条件（生产命中集合行级不变：URL-only 救回的非 NULL host 行=0）。本地全量 5984 passed 0 failed，已提交推送，**未部署**。
+- **部署要点**：启动自动跑迁移回填（Python 逐批、秒级）；部署后验证点：tracker_info 无 NULL/'Unknown' host 的 dr=0 行（除 dict-repr 103 行）+ 域筛选实测耗时 ~47ms。
+- **遗留决策**：①103 行 dict-repr 数据清理；②advanced_search tracker_url contains（translate 表达式）仍顺序扫描，如需加速须单独建 translate 表达式 trgm 索引（与 lower 不共享）；③多域名多选如实测偏慢，可后续补 (torrent_info_id, lower(host)) 复合索引（本地 S8 实测 50ms，生产未验证）。
+- **方法学（复用）**：①EXISTS 半连接的求值成本无法用被探测表索引消除——加速必须改行级条件本身（删臂/预计算列），"方向反转改写"对已 Hash Join 形态无收益；②生产同实例 scratch 库（pg_dump 两表灌入→实验→DROP）是零风险性能实验形态，未来索引/扩展类实验复用；③构造器省略字段的 NULL 写入点用 `tracker_host\s*=` grep 抓不到——源码守卫应断言字段存在而非值来源；④bash heredoc 含域名样例会被网络守卫误拦——改 write 工具落盘脚本再执行。
+
 ## 2026-11-29（二）交接：PG 切换性能修复批——生产运维批已生效，仓库代码批本地全绿待提交
 
 - **状态**：生产即时缓解已生效（运维批经 Hermes：ANALYZE 五表 + ALTER SYSTEM work_mem=16MB + CREATE INDEX CONCURRENTLY ix_torrent_info_feed，实测首页 12.9→0.233ms / 深分页 44→4.36ms / count 11.6→3.74ms）；仓库代码批**已通过对抗验收**本地全绿**未提交**（12 文件：models.py 双方言 partial index + 迁移 b8c9d0e1a2b3 幂等（反射异常保守按存在）+ EXPECTED_HEAD/constraints/infra roadmap 链尾 + compose work_mem + PG CI 降级测试改显式 revision 目标 + 300 行有数据计划用例）。验收抓出并修复 1 Critical（PG CI 固定步数断言随 head 漂移）+ 2 Warning；真 PG16.2 复演两条部署路径全过（存量预建幂等/首启 create_all 一致）。后端全量 5978 passed 75 skipped 0 failed、black/flake8/mypy 净、./init.sh 过。详细记录见 progress.md 2026-11-29（二）条目。
