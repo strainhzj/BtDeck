@@ -6,7 +6,7 @@
 # 不复用 frontend/ 目录（其 .dockerignore 会排除 dist/）。
 #
 # digest 固定（W1/G2）：nginx:1.25-alpine @ sha256:516475cc129da42866742567714ddc681e5eed7b9ee0b9e9c015e464b4221a00
-FROM nginx:stable-alpine@sha256:47928bf67eb62a1863cb08d9ecb52d3e704304ba614eaee17884204677702951
+FROM nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 
 LABEL maintainer="BTDeck Team"
 LABEL description="BTDeck 前端生产环境 - Nginx 静态文件服务（唯一前端构建）"

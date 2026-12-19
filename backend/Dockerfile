@@ -6,9 +6,9 @@
 # 阶段1: builder - 编译所有依赖的 wheel
 # ============================================
 # 基础镜像 digest 固定（release-artifact-equivalence-gate W1/G2）：
-# python:3.12-slim @ sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704
+# python:3.12-slim @ sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 # （工具链统一 3.12：digest 经 Docker Hub API 核实于 2026-09-23）
-FROM python:3.12-slim@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704 AS builder
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS builder
 
 LABEL maintainer="BTDeck Team"
 LABEL description="BTDeck 后端构建阶段 - wheel 编译"
@@ -55,7 +55,7 @@ RUN pip install --no-cache-dir --upgrade pip wheel setuptools && \
 # 阶段2: runtime - 生产运行时
 # ============================================
 # digest 同 builder 阶段（python:3.12-slim）
-FROM python:3.12-slim@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 
 LABEL maintainer="BTDeck Team"
 LABEL description="BTDeck 后端服务 - FastAPI + Python 3.12"

@@ -2,7 +2,7 @@
 # 适用于快速构建和部署
 
 # Node 22 线（与 Dockerfile.prod/regression.yml 统一，W0 实测 22.23.2），digest 固定（W1/G2）
-FROM node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 
 LABEL maintainer="BTDeck Team"
 LABEL description="BTDeck 前端应用"
