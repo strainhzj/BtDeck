@@ -1,6 +1,6 @@
 {
   "name": "vue-typescript-admin-template",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "license": "GPL-3.0",
   "private": true,
   "author": "Chong Guo <armourcy@gmail.com>",
@@ -8,6 +8,15 @@
     "node": ">=22.23.2 <23"
   },
   "packageManager": "npm@10.9.8",
+  "overrides": {
+    "cross-spawn@>=7.0.0 <7.1.1": "^7.1.1",
+    "js-yaml@<3.15.0": "^3.15.1",
+    "svgo@>=2.0.0 <2.8.3": "^2.8.3",
+    "brace-expansion@>=1.0.0 <1.1.18": "^1.1.18",
+    "follow-redirects@<1.15.12": "^1.15.12",
+    "terser@>=5.0.0 <5.51.3": "^5.51.3",
+    "postcss@>=7.0.0 <8.0.0": "8.5.31"
+  },
   "scripts": {
     "serve": "vue-cli-service serve",
     "build": "vue-cli-service build",

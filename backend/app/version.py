@@ -15,13 +15,49 @@ from typing import Any, Dict, Optional
 # ============================================================
 # 当前版本（发版时只需修改这里）
 # ============================================================
-CURRENT_VERSION = "1.0.7"
+CURRENT_VERSION = "1.0.8"
 
 
 # ============================================================
 # 版本历史记录（按版本号倒序排列）
 # ============================================================
 VERSION_HISTORY: Dict[str, Dict[str, Any]] = {
+    "1.0.8": {
+        "previous_version": "1.0.7",
+        "release_date": "2026-12-19",
+        "release_url": "https://github.com/strainhzj/BtDeck/releases/tag/v1.0.8",
+        "summary": "PostgreSQL 数据源支持（双数据库架构）、数据库双向迁移、同步链路修复系列、tracker 域筛选治理、仪表盘风格改造与移动版",
+        "content": """
+## BtDeck v1.0.8 版本更新
+
+### 核心新功能
+
+**1. PostgreSQL 数据源支持（双数据库架构）**
+- 新增 PostgreSQL 16+ 作为可选数据源（`DB_TYPE`，默认 SQLite 保持不变）
+- 内置 SQLite ↔ PostgreSQL 双向数据迁移：设置页发起、进度免认证可见、停写屏障与恢复、READY 提交切换、重启激活，全程 UI 可完成
+- 单链双方言迁移规范：存量迁移不动，新迁移遵守 batch_alter_table / 双 where / 双方言兼容约束，配套对拍 CI 门禁
+- 部署形态：`docker-compose.postgres.yml` override 内置 PG，外部数据库均支持
+
+**2. 同步链路健壮性系列修复**
+- 添加种子 size=0 占位缺陷：轮询等 size 就绪才落库，重复添加防刷坏
+- TR 增量漏新增与 aware datetime 契约错根除，断供期缺口精确回补
+- 全量反向删除对账：下载器空集保护 + 超半异常快照保护，软删可恢复
+- 批写行级隔离降级：坏行隔离计数与根因类名日志，好行照常提交
+
+**3. tracker 域筛选治理**
+- 高级搜索支持按 tracker 域名筛选，候选域名仅取 host 与命中面同源
+- 超长 netloc PG 重放阻断修复、legacy 全过滤对账逃生口
+
+**4. 仪表盘风格改造**
+- 首页对齐 BitMatrix 风格：KPI 行 / widget 网格 / 预设档位 / 编辑模式 / 沉浸大屏
+- 移动版仪表盘同步交付
+
+### 依赖与安全治理
+
+- 前端 override 升级：cross-spawn 7.1.2（3×critical 清零）、js-yaml 3.15.3、svgo 2.8.4、brace-expansion 1.1.22、follow-redirects 1.16.3、terser 5.51.4、postcss 8.5.31（7.x 实例消除）
+- 安全例外消解 58 条（v1.0.7 依赖升级后的僵尸例外与本次 override 消解面），系统包类随基础镜像滚动并重新登记
+""",
+    },
     "1.0.7": {
         "previous_version": "1.0.6",
         "release_date": "2026-10-20",

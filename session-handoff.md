@@ -1,3 +1,10 @@
+## 2026-12-19 交接：v1.0.8 发版 P0 准备批完成（全绿已提交），待 P1 门禁轮
+
+- **状态**：dev 工作区完成 v1.0.8 发版 P0：版本滚动 6 处（candidate 1.0.8@cbe99a8，upgrade_baseline v1.0.7@e08274f 官方资产已备）+ 安全例外消解批（139→82：删 58 僵尸/消解面，81 系统包重登记 2027-01-17 到期，新增 vue-i18n 无修复例外 SEC-140）+ secret-allowlist 12 条重登记 + 前端依赖 override（cross-spawn 7.1.2 消除 3×critical；postcss 7.x 实例消除；npm audit 剩 6 不阻断）+ runbook §3 基线更新。门禁：全量 pytest **5990 passed 75 skipped**（409s）+ Jest **155 套 2159 绿** + black/flake8/mypy 净 + init.sh --ci 过 + check-versions PASS。
+- **下一步（P1）**：①Hermes 机器升级基础镜像 digest（python:3.12-slim@sha256:a0f57064 已旧 + frontend nginx stable-alpine）——顺带消解系统包 CVE 面，grype 重扫后裁决例外增删；②dispatch Release Gate（正式路径全 15 job 含签名，branch: dev）；③红灯迭代至全绿→manifest CERTIFIED→三线发布（GitHub Release tag v1.0.8 + Docker Hub 双镜像 v1.0.8+latest 凭据尝试 + dev→master PR 用户合并）。发版决策记录见 progress.md 2026-12-19 条目。
+- **坑（复用）**：沙箱 bash 每调用独立 seccomp 隔离（nohup 被杀、/tmp 不跨调用）；npm install 须 --include=dev（全局 omit=dev）；npm overrides 支持 pkg@range 选择器精准升级（transitive 依赖不动非命中版本）。
+- **遗留**：工作树三个未跟踪目录（design-mockups/docs/agent-workflow/suite/）为本地工作文件不入库；Vue2 生态 low 级漏洞（vue/element-ui/vuex ReDoS 类）无修复线不阻断不处理；echarts moderate XSS 修复线 6.x breaking 不升（不阻断）。
+
 ## 2026-11-30（四）交接：tracker 域筛选 review 修复批（已提交推送 dad26e0/eeb8cb5，未部署）
 
 - **状态**：dev@8860965 工作区新增修复批（tracker_mapper / torrent_sync / torrent_crud / 迁移 c8b7a6d5e4f3 文件内守卫 + 测试/守卫扩展 + roadmap 四处实测同步 + constraints 头链注记）。来源=用户要求的治理批到位性审查：常规路径无回归确认（后端定向 378+前端 174 绿；四写端点模拟回读落库即可筛）+ 三边界缺陷修复，详见 progress.md 2026-11-30（四）。门禁：官方口径 black/flake8/mypy 净；全量 pytest **5990 passed 75 skipped 0 failed**（基线 5985+5）；./init.sh 过。

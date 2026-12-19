@@ -89,8 +89,8 @@ API/数据库不一致。
 
 登记文件：`release/security-exceptions.json`（漏洞）、`release/equivalence-exceptions.json`
 （等价差异）、`release/secret-allowlist.json`（秘密误报，逐条 rule_id+file）。
-**当前基线**：129 条安全例外 2026-10-03 到期（v1.0.7 依赖升级治理批次消解）；
-秘密白名单 9 条 2026-11-02 到期。到期未续即 w5-security 红。
+**当前基线**（v1.0.8 消解批 2026-12-19）：安全例外 82 条（81 系统包/基础镜像类重登记 + 1 vue-i18n 无修复例外），2027-01-17 到期——v1.0.8 消解批删除僵屍/升级消解 58 条（pillow/axios/fast-uri/urllib3/starlette/pyjwt 等前端后端包面），系统包类随基础镜像 digest 升级由 grype 重扫裁决，未消解条目按重扫结果删除或续期；
+秘密白名单 12 条 2027-01-17 到期（gitleaks 扫 git 全历史，历史命中不可变，白名单条目为机制必需）。到期未续即 w5-security 红。
 
 ## 4. 签名证书轮换
 

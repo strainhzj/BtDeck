@@ -1,3 +1,14 @@
+## 2026-12-19：v1.0.8 发版 P0 准备批——版本滚动 + 安全例外消解 58 条 + 前端依赖 override 消除 critical（全绿，已提交推送）
+
+- **发版决策**（用户确认）：RC 基线=dev@cbe99a8；豁免**本次消解**（不滚动续期）；Docker Hub 推送再次尝试凭据通道；生产已是最新（dad26e0/eeb8cb5 已部署），发版不含部署环节。三线发布形态对齐 v1.0.7（GitHub Release + Docker Hub + dev→master PR）。
+- **例外消解（139→82）**：静态对拍 GHSA 实际范围（gh api 逐条核实）+ 当前锁定版本，删 58 条——僵屍 49（pillow13/axios10/fast-uri7/urllib3 4/starlette3/pyjwt2/browserslist2/nanoid3/js-cookie1/lodash-es1/nth-check1/setuptools1）+ 范围复核不命中 3（SEC-011/012 brace-expansion GHSA 只覆盖 3.x-5.x；SEC-023 js-yaml 4.x 线）+ 本次 override 消解 6（SEC-013 brace-expansion/SEC-022 js-yaml/SEC-050 svgo/SEC-042/043 postcss）+ jaraco-context/wheel 已修 2。保留 81 系统包/基础镜像类重登记（registered=2026-12-19 expires=2027-01-17，随基础镜像 digest 升级由 P1 grype 重扫裁决）+ 新增 SEC-140 vue-i18n GHSA-mp7h-j8pr-w35w（High 无 8.x 修复，内网管理平台不可利用证明，remediation=v1.1.0）。load_exceptions 校验 PASS，tests/release 327 绿。
+- **前端依赖 override**（frontend/package.json npm overrides，lock 同步）：cross-spawn 7.0.6→7.1.2（3×critical 清零）/js-yaml→3.15.3/svgo→2.8.4/brace-expansion 1.1.12→1.1.22/follow-redirects→1.16.3/terser→5.51.4/**postcss 7.0.39→8.5.31（7.x 实例消除，@vue/component-compiler-utils 链 override 后 build 实证正常）**。npm audit 剩 6（4 low vue2 生态+1 moderate echarts+1 high vue-i18n 例外已登记），不阻断。
+- **版本滚动 6 处**：version.py（CURRENT_VERSION + VERSION_HISTORY 1.0.8 条目含发布说明）/frontend/package.json/feature_list.release_version/release-config（candidate 1.0.8@cbe99a8 + upgrade_baseline v1.0.7@e08274f 官方资产已备）/btdeck.iss/docker-compose.yml 镜像 tag→v1.0.8；build-linux.sh 动态读取无需改。check-versions PASS + test_version_consistency 13 绿。runbook §3 基线段更新（82+12 条 2027-01-17）。
+- **secret-allowlist 12 条重登记**（同窗口）：均为测试夹具/文档示例/占位值误报，gitleaks 扫 git 全历史→历史命中不可变，白名单为机制必需（工作区注解消解不可行，已写入 justification）。
+- **验证**：全量 pytest **5990 passed/75 skipped**（409s）+ Jest **155 套 2159 绿** + black/flake8/mypy 净 + ./init.sh --ci 过 + generate_build_info --check-versions PASS。
+- **环境坑（复用）**：沙箱 bash 每调用独立 seccomp 隔离——nohup 后台进程随调用结束被杀、/tmp 不跨调用共享，长任务必须前台跑或交 subagent；npm install 受全局 omit=dev 影响，dev 依赖须 --include=dev。
+- **P1 待办**：①Hermes 机器升级基础镜像 digest（python:3.12-slim/nginx stable-alpine，顺带消解系统包 CVE 面）；②dispatch Release Gate（正式路径全 15 job）；③红灯迭代→CERTIFIED→三线发布（Docker Hub 凭据尝试优先）。
+
 ## 2026-11-28（续）：cf0daf1 生产部署收口（网关重启中断后续跑；首轮全绿，Fix-2 扫描负载扩大待观察）
 
 - **部署过程波折**：首次 Hermes run_945d4430 完成构建段后（双 tar 已产出且 build-info 身份验证 cf0daf1/dirty=false），网关重启丢失 run 内存态（hermes_run_status 持续 unknown + ask_hermes 409 unknown_execution）。新会话只读探查确认：生产零副作用停留 4115f9b 健康态、中断点在传输之前（无 backup-pre-cf0daf1 锚点/远端 tar 仍为 4115f9b 批旧产物/8401 无进程）→ 同会话续跑传输段（不重建）。续跑期间 ask_hermes 300s 桥接超时一次，网关实际仍在处理，按提示不重发副作用动作、同会话轮询收口。
