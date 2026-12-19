@@ -19,12 +19,15 @@ class TestTrDatetimeNaiveLocal:
         assert _tr_datetime_naive_local(None) is None
 
     def test_aware_local_converted_to_naive_wall_clock(self):
-        """aware +08:00 → naive 本地墙钟（tzinfo 剥离，时值不变）。"""
+        """aware +08:00 → naive 本地墙钟（按系统本地时区折算，动态口径兼容任意 TZ 的 CI）。"""
         tz = timezone(timedelta(hours=8))
         aware = datetime(2026, 11, 20, 12, 0, 0, tzinfo=tz)
         result = _tr_datetime_naive_local(aware)
         assert result.tzinfo is None
-        assert result == datetime(2026, 11, 20, 12, 0, 0)
+        # helper 语义 = aware 时刻折算到系统本地墙钟：UTC 时刻（12:00-8h）+ 本地 offset。
+        # 不假设系统 TZ=+08:00（CI runner 为 UTC，写死时值必红——2026-11-26 起 11 连败根因）。
+        local_offset = datetime.now().astimezone().utcoffset()
+        assert result == datetime(2026, 11, 20, 12, 0, 0) - timedelta(hours=8) + local_offset
 
     def test_aware_utc_converted_to_local_wall_clock(self):
         """aware UTC → naive 本地墙钟（东八区 +8h，与 _parse_qb_epoch 口径一致）。"""
