@@ -580,7 +580,7 @@ jobs:
           if (-not (Test-Path $exe)) { throw "dist/btdeck.exe missing" }
           $vi = (Get-Item $exe).VersionInfo
           $sha = (Get-Content release\build\windows-exe\build-info.json | ConvertFrom-Json).git_sha
-          if ($vi.ProductVersion -ne "1.0.7") { throw "ProductVersion mismatch: $($vi.ProductVersion)" }
+          if ($vi.ProductVersion -ne "1.0.8") { throw "ProductVersion mismatch: $($vi.ProductVersion)" }
           if ($vi.Comments -notmatch $sha) { throw "Comments missing full git sha: $($vi.Comments)" }
           Write-Output "VERSION_RESOURCE_OK ProductVersion=$($vi.ProductVersion) sha=$($sha.Substring(0,12))"
 
@@ -661,7 +661,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
-      - name: Checkout (full history + tags for v1.0.6 baseline)
+      - name: Checkout (full history + tags for v1.0.7 baseline)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -711,33 +711,33 @@ jobs:
             bash deploy/build-linux.sh --release
           '
 
-      - name: Prepare v1.0.6 upgrade baseline (reconstructed from tag)
+      - name: Prepare v1.0.7 upgrade baseline (reconstructed from tag)
         run: |
           # git archive 解包替代 worktree：worktree 的 .git 指向宿主机绝对
           # 路径，挂进容器后 git 失效（三跑实测 exit 128）。archive 目录无
           # .git，容器内 build-linux.sh 经 BTDECK_BASELINE_GIT_SHA 走
           # generate_build_info --git-sha reconstructed 通道。
-          # runner 侧唯一前端构建（Node 22，v1.0.6 的 build_frontend.py 产
+          # runner 侧唯一前端构建（Node 22，v1.0.7 的 build_frontend.py 产
           # dist+manifest），容器只跑 build-linux.sh（bullseye 容器 node 12
-          # 跑不了前端；v1.0.6 起 release 打包强依赖唯一前端构建）
-          V106_SHA="$(git rev-parse v1.0.6^{commit})"
-          SRC_DIR="$RUNNER_TEMP/v106-src"
+          # 跑不了前端；v1.0.7 起 release 打包强依赖唯一前端构建）
+          V107_SHA="$(git rev-parse v1.0.7^{commit})"
+          SRC_DIR="$RUNNER_TEMP/v107-src"
           mkdir -p "$SRC_DIR"
-          git archive --format=tar v1.0.6 | tar -xf - -C "$SRC_DIR"
-          # v1.0.6 的打包工具链没有 --git-sha 通道（四跑实测：旧 build-linux.sh
+          git archive --format=tar v1.0.7 | tar -xf - -C "$SRC_DIR"
+          # v1.0.7 的打包工具链没有 --git-sha 通道（四跑实测：旧 build-linux.sh
           # 无条件 git rev-parse，archive 无 .git 直接挂）——用 dev 版两文件
-          # 覆盖进基线源（基线业务代码仍是 v1.0.6，仅打包工具链用新）
+          # 覆盖进基线源（基线业务代码仍是 v1.0.7，仅打包工具链用新）
           cp deploy/build-linux.sh "$SRC_DIR/deploy/build-linux.sh"
           cp scripts/release/generate_build_info.py "$SRC_DIR/scripts/release/generate_build_info.py"
           (cd "$SRC_DIR" && python scripts/release/build_frontend.py)
-          docker run --rm -e BTDECK_BASELINE_GIT_SHA="$V106_SHA" \
+          docker run --rm -e BTDECK_BASELINE_GIT_SHA="$V107_SHA" \
             -v "$SRC_DIR:/src" -w /src w2-linux-builder \
             bash deploy/build-linux.sh --release
-          mkdir -p .release-build-v1.0.6/assets
-          cp "$SRC_DIR/dist/BtDeck-v1.0.6-linux-amd64.deb" \
-             "$SRC_DIR/dist/BtDeck-v1.0.6-linux-amd64.rpm" \
-             .release-build-v1.0.6/assets/
-          ls -la .release-build-v1.0.6/assets/
+          mkdir -p .release-build-v1.0.7/assets
+          cp "$SRC_DIR/dist/BtDeck-v1.0.7-linux-amd64.deb" \
+             "$SRC_DIR/dist/BtDeck-v1.0.7-linux-amd64.rpm" \
+             .release-build-v1.0.7/assets/
+          ls -la .release-build-v1.0.7/assets/
 
       - name: Run DEB/RPM lifecycle scenarios (fail-closed)
         run: BTDECK_SKIP_MIRROR=1 bash scripts/release/lifecycle/run_deb_rpm.sh
@@ -760,7 +760,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - name: Checkout (full history + tags for v1.0.6 baseline)
+      - name: Checkout (full history + tags for v1.0.7 baseline)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -780,7 +780,7 @@ jobs:
       - name: Build frontend once
         run: python scripts/release/build_frontend.py
 
-      - name: Build v1.0.7 images (strict, labels verified)
+      - name: Build v1.0.8 images (strict, labels verified)
         run: bash build-images.sh --release
 
       - name: Run docker lifecycle scenarios (fail-closed)
@@ -803,7 +803,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
-      - name: Checkout (full history + tags for v1.0.6 baseline)
+      - name: Checkout (full history + tags for v1.0.7 baseline)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -836,46 +836,46 @@ jobs:
           }
           if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
 
-      - name: Build v1.0.7 strict Windows artifacts
+      - name: Build v1.0.8 strict Windows artifacts
         shell: cmd
         run: deploy\build-windows.bat --release
 
-      - name: Prepare v1.0.6 portable fixture (reconstructed from tag)
+      - name: Prepare v1.0.7 portable fixture (reconstructed from tag)
         shell: pwsh
         run: |
-          $fixtureDir = Join-Path $env:RUNNER_TEMP "v106-fixture"
-          git worktree add $fixtureDir v1.0.6
-          # v1.0.6 起按主线同序：唯一前端构建（build_frontend.py 产 dist+
+          $fixtureDir = Join-Path $env:RUNNER_TEMP "v107-fixture"
+          git worktree add $fixtureDir v1.0.7
+          # v1.0.7 起按主线同序：唯一前端构建（build_frontend.py 产 dist+
           # frontend-asset-manifest，Node 门禁 22=runner 环境匹配）→
           # generate_build_info 产 staging 身份件（spec 强依赖三件：build-info/
           # source-manifest/frontend-asset-manifest）；v1.0.5 时代的编码垫片已随
           # 基线切换退役
           Push-Location $fixtureDir
           & python scripts\release\build_frontend.py
-          if ($LASTEXITCODE -ne 0) { throw "v1.0.6 build_frontend failed" }
+          if ($LASTEXITCODE -ne 0) { throw "v1.0.7 build_frontend failed" }
           # --output-dir 必须与 btdeck-windows.spec 的 RELEASE_STAGING 对齐
           #（默认 <root>/release，不传则 spec 找不到三件套——三跑实测）
           & python scripts\release\generate_build_info.py --artifact-kind windows-exe --output-dir release\build\windows-exe
-          if ($LASTEXITCODE -ne 0) { throw "v1.0.6 build-info staging failed" }
-          & python -m venv .venv-v106
+          if ($LASTEXITCODE -ne 0) { throw "v1.0.7 build-info staging failed" }
+          & python -m venv .venv-v107
           # 四跑实测：仅装 requirements-windows-package.txt 是“光桶 venv”
           #（PyInstaller 31 个 hidden import 缺失仅告警，产出的 exe 启动即
           # ModuleNotFoundError: uvicorn）——改用主构建同配方：lock 全量 +
           # windows-package 增量
-          & .venv-v106\Scripts\python.exe -m pip install -q --prefer-binary -r backend\requirements-lock.txt
-          if ($LASTEXITCODE -ne 0) { throw "v1.0.6 runtime deps failed" }
-          & .venv-v106\Scripts\python.exe -m pip install -q --prefer-binary -r deploy\requirements-windows-package.txt
-          if ($LASTEXITCODE -ne 0) { throw "v1.0.6 packaging deps failed" }
-          & .venv-v106\Scripts\pyinstaller.exe --clean --noconfirm deploy\btdeck-windows.spec
-          if ($LASTEXITCODE -ne 0) { throw "v1.0.6 pyinstaller failed" }
+          & .venv-v107\Scripts\python.exe -m pip install -q --prefer-binary -r backend\requirements-lock.txt
+          if ($LASTEXITCODE -ne 0) { throw "v1.0.7 runtime deps failed" }
+          & .venv-v107\Scripts\python.exe -m pip install -q --prefer-binary -r deploy\requirements-windows-package.txt
+          if ($LASTEXITCODE -ne 0) { throw "v1.0.7 packaging deps failed" }
+          & .venv-v107\Scripts\pyinstaller.exe --clean --noconfirm deploy\btdeck-windows.spec
+          if ($LASTEXITCODE -ne 0) { throw "v1.0.7 pyinstaller failed" }
           Pop-Location
-          "V106_FIXTURE=$(Join-Path $fixtureDir 'dist/btdeck.exe')" | Add-Content -Path $env:GITHUB_ENV
+          "V107_FIXTURE=$(Join-Path $fixtureDir 'dist/btdeck.exe')" | Add-Content -Path $env:GITHUB_ENV
 
       - name: Run Windows lifecycle scenarios (fail-closed)
         shell: pwsh
         run: |
-          $fixture = if ($env:V106_FIXTURE -and (Test-Path $env:V106_FIXTURE)) { $env:V106_FIXTURE } else { "" }
-          pwsh -File scripts\release\lifecycle\windows.ps1 -V106PortableExe $fixture
+          $fixture = if ($env:V107_FIXTURE -and (Test-Path $env:V107_FIXTURE)) { $env:V107_FIXTURE } else { "" }
+          pwsh -File scripts\release\lifecycle\windows.ps1 -V107PortableExe $fixture
           if ($LASTEXITCODE -ne 0) { throw "windows lifecycle failed" }
 
       - name: Upload lifecycle report
@@ -946,7 +946,7 @@ jobs:
             bash deploy/build-linux.sh --release
           '
 
-      - name: Build v1.0.7 docker images
+      - name: Build v1.0.8 docker images
         run: bash build-images.sh --release
 
       - name: Snapshot DEB / RPM / Docker instances (C01~C12 + restart C10)
@@ -1006,22 +1006,22 @@ jobs:
             docker rm -f "w4-$name" >/dev/null
           }
 
-          snapshot_pkg deb w4-debian-sysd "/src/dist/BtDeck-v1.0.7-linux-amd64.deb" w4net-deb
+          snapshot_pkg deb w4-debian-sysd "/src/dist/BtDeck-v1.0.8-linux-amd64.deb" w4net-deb
           # rpm 与 deb 用不同 systemd 容器（发行版覆盖）
-          snapshot_pkg rpm w4-rocky-sysd "/src/dist/BtDeck-v1.0.7-linux-amd64.rpm" w4net-rpm
+          snapshot_pkg rpm w4-rocky-sysd "/src/dist/BtDeck-v1.0.8-linux-amd64.rpm" w4net-rpm
 
           # Docker 组合快照（backend 容器内执行 runner；stub 由 w4-stub override
           # 提供同网服务）。w4-override 对齐生产形态（DEV=false+测试 SECRET_KEY）
           # ——compose 默认 DEV=true 会开 openapi，与 deb/rpm 生产形态不一致造成
           # C02 伪差异（第九轮实测 route_count 0 vs 191 共 216 条）。
           # 组合保持运行：后续 Mutation drill 步骤复用该组合。
-          BTDECK_BACKEND_IMAGE=btdeck-backend:v1.0.7 BTDECK_FRONTEND_IMAGE=btdeck-frontend:v1.0.7 \
+          BTDECK_BACKEND_IMAGE=btdeck-backend:v1.0.8 BTDECK_FRONTEND_IMAGE=btdeck-frontend:v1.0.8 \
             docker compose -f scripts/release/lifecycle/docker-compose.test.yml \
               -f scripts/release/lifecycle/docker-compose.w4-override.yml \
               -f scripts/release/lifecycle/docker-compose.w4-stub.yml -p w4life up -d
           for i in $(seq 1 60); do
             body=$(docker exec w3-life-backend python3 -c 'import urllib.request as u;print(u.urlopen("http://localhost:5001/health/live",timeout=5).read().decode())' 2>/dev/null || true)
-            case "$body" in *'"version":"1.0.7"'*) break;; esac
+            case "$body" in *'"version":"1.0.8"'*) break;; esac
             sleep 3
           done
           if [ "$i" = "60" ]; then
@@ -1033,13 +1033,13 @@ jobs:
           docker exec w3-life-backend python3 /tmp/contract_runner.py \
             --base-url http://127.0.0.1:5001 --scenario-set FULL --downloader-stub-host w4-stub \
             --spa-base-url http://w3-life-frontend --output /tmp/snapshot-docker.json
-          BTDECK_BACKEND_IMAGE=btdeck-backend:v1.0.7 BTDECK_FRONTEND_IMAGE=btdeck-frontend:v1.0.7 \
+          BTDECK_BACKEND_IMAGE=btdeck-backend:v1.0.8 BTDECK_FRONTEND_IMAGE=btdeck-frontend:v1.0.8 \
             docker compose -f scripts/release/lifecycle/docker-compose.test.yml \
               -f scripts/release/lifecycle/docker-compose.w4-override.yml \
               -f scripts/release/lifecycle/docker-compose.w4-stub.yml -p w4life restart btdeck-backend
           for i in $(seq 1 60); do
             body=$(docker exec w3-life-backend python3 -c 'import urllib.request as u;print(u.urlopen("http://localhost:5001/health/live",timeout=5).read().decode())' 2>/dev/null || true)
-            case "$body" in *'"version":"1.0.7"'*) break;; esac
+            case "$body" in *'"version":"1.0.8"'*) break;; esac
             sleep 3
           done
           docker exec w3-life-backend python3 /tmp/contract_runner.py \
@@ -1086,7 +1086,7 @@ jobs:
             -v "$PWD/scripts/release/fixtures/qb_tr_stub.py:/stub/qb_tr_stub.py:ro" \
             python:3.12-slim python /stub/qb_tr_stub.py --role mutate-proxy --port 5002 \
             --upstream http://w3-life-backend:5001 --mutate-route /health/live \
-            --mutate-field data.version --mutate-value 1.0.7-mutated >/dev/null
+            --mutate-field data.version --mutate-value 1.0.8-mutated >/dev/null
           sleep 2
           docker run --rm --network w4life_w3life_net \
             -v "$PWD/release/evidence/w4:/out" \
@@ -1105,7 +1105,7 @@ jobs:
           echo 'M2 PASS: 响应字段差异已按预期拦截'
 
           docker rm -f w4-mut-proxy >/dev/null 2>&1 || true
-          BTDECK_BACKEND_IMAGE=btdeck-backend:v1.0.7 BTDECK_FRONTEND_IMAGE=btdeck-frontend:v1.0.7 \
+          BTDECK_BACKEND_IMAGE=btdeck-backend:v1.0.8 BTDECK_FRONTEND_IMAGE=btdeck-frontend:v1.0.8 \
             docker compose -f scripts/release/lifecycle/docker-compose.test.yml \
               -f scripts/release/lifecycle/docker-compose.w4-override.yml \
               -f scripts/release/lifecycle/docker-compose.w4-stub.yml -p w4life down -v >/dev/null
@@ -1177,7 +1177,7 @@ jobs:
             bash deploy/build-linux.sh --release
           '
 
-      - name: Build v1.0.7 docker images
+      - name: Build v1.0.8 docker images
         run: bash build-images.sh --release
 
       - name: Generate SBOMs (five targets, digest-pinned syft)
@@ -1347,7 +1347,7 @@ jobs:
             bash deploy/build-linux.sh --release
           '
 
-      - name: Build v1.0.7 docker images
+      - name: Build v1.0.8 docker images
         run: bash build-images.sh --release
 
       - name: Install pinned cosign (sha256 from tool-versions.json)
