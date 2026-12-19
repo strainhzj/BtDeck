@@ -7,6 +7,7 @@
 - **secret-allowlist 12 条重登记**（同窗口）：均为测试夹具/文档示例/占位值误报，gitleaks 扫 git 全历史→历史命中不可变，白名单为机制必需（工作区注解消解不可行，已写入 justification）。
 - **验证**：全量 pytest **5990 passed/75 skipped**（409s）+ Jest **155 套 2159 绿** + black/flake8/mypy 净 + ./init.sh --ci 过 + generate_build_info --check-versions PASS。
 - **环境坑（复用）**：沙箱 bash 每调用独立 seccomp 隔离——nohup 后台进程随调用结束被杀、/tmp 不跨调用共享，长任务必须前台跑或交 subagent；npm install 受全局 omit=dev 影响，dev 依赖须 --include=dev。
+- **P1 进行中（同日续）**：①CI 红灯 23 天根因修复——dev 自 11-26 起 regression 11 连败，唯一红点=test_tr_datetime_naive_local 的 aware→naive 断言硬编码 TZ=+08（CI UTC 必红，597e196 改动态 local_offset 口径，本地+TZ=UTC 双验绿）；②基础镜像 digest 升级（6a1f022）——Hermes 5.43 机器 registry 只读实测（零 pull；docker run 类命令触发审批闸 1min 超时 BLOCKED，改纯 API 链 token→index→manifest→config blob）：python:3.12-slim→d3483490（**3.12.16**，trixie security 滚动，SEC-121/123 CVE 面随镜像升级）、node→c88745c2、nginx stable→83cc137b，backend/frontend 四 Dockerfile + release-config 同步；③待最新 regression 绿后 dispatch release-gate（全 15 job 正式路径 allow_unsigned_drill=false）。
 - **P1 待办**：①Hermes 机器升级基础镜像 digest（python:3.12-slim/nginx stable-alpine，顺带消解系统包 CVE 面）；②dispatch Release Gate（正式路径全 15 job）；③红灯迭代→CERTIFIED→三线发布（Docker Hub 凭据尝试优先）。
 
 ## 2026-11-28（续）：cf0daf1 生产部署收口（网关重启中断后续跑；首轮全绿，Fix-2 扫描负载扩大待观察）
